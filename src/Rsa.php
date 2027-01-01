@@ -23,9 +23,13 @@ class Rsa
     /** @var string 私钥密码 */
     private static $passphrase = '';
 
-    /** 设置全局 RSA 公私钥（支持 PEM 文本或文件路径） */
+    /** 设置全局 RSA 公私钥（支持 PEM 文本或文件路径；同时传空串清空配置） */
     public static function setKeys(string $publicKey, string $privateKey, string $passphrase = ''): void
     {
+        if ($publicKey === '' && $privateKey === '') {
+            self::reset();
+            return;
+        }
         self::$publicKey = self::readPem($publicKey);
         self::$privateKey = self::readPem($privateKey);
         self::$passphrase = $passphrase;

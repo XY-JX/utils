@@ -19,6 +19,14 @@ class Jwt extends Crypto
     /** @var string 独立 JWT 密钥（为空时回退全局默认密钥） */
     protected static $key = '';
 
+    /** @var array<string, string> 独立对称加密算法版本映射 */
+    protected static $ciphers = [
+        'v1.' => 'aes-256-gcm',
+    ];
+
+    /** @var string 当前输出密文使用的版本前缀 */
+    protected static $prefix = 'v1.';
+
     private const DEFAULTS = ['key' => '', 'iss' => 'xy-jx', 'aud' => 'xy-jx', 'type' => 'Bearer', 'expires' => 604800];
 
     /**

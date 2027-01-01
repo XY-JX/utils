@@ -113,7 +113,7 @@ class Crypto
         $prefix = static::$prefix;
         $cipher = static::getCipher($prefix);
         $isGcm = substr($cipher, -4) === '-gcm';
-        $keyBin = hash('sha256', self::getKey($key), true);
+        $keyBin = hash('sha256', static::getKey($key), true);
         $iv = random_bytes($isGcm ? 12 : (int)openssl_cipher_iv_length($cipher));
 
         if ($isGcm) {
@@ -139,16 +139,19 @@ class Crypto
      */
     public static function decrypt(string $payload, string $key = '')
     {
-        $cipher = static::getCipher();
-        $raw = $payload;
         $ciphers = static::$ciphers;
+        $cipher = $ciphers[''] ?? static::getCipher();
+        $raw = $payload;
         if (count($ciphers) > 1) {
             uksort($ciphers, static function (string $a, string $b): int {
                 return strlen($b) <=> strlen($a);
             });
         }
         foreach ($ciphers as $prefix => $algo) {
-            if ($prefix !== '' && strncmp($payload, $prefix, strlen($prefix)) === 0) {
+            if ($prefix === '') {
+                continue;
+            }
+            if (strncmp($payload, $prefix, strlen($prefix)) === 0) {
                 $cipher = $algo;
                 $raw = substr($payload, strlen($prefix));
                 break;
@@ -159,7 +162,7 @@ class Crypto
         if ($bin === false) {
             return false;
         }
-        $keyBin = hash('sha256', self::getKey($key), true);
+        $keyBin = hash('sha256', static::getKey($key), true);
 
         if (substr($cipher, -4) === '-gcm') {
             $plain = strlen($bin) < 29 ? false : openssl_decrypt(substr($bin, 28), $cipher, $keyBin, OPENSSL_RAW_DATA, substr($bin, 0, 12), substr($bin, 12, 16));
@@ -191,7 +194,7 @@ class Crypto
     {
         $plain = encode_data($data);
         $nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
-        $keyBin = hash('sha256', self::getKey($key), true);
+        $keyBin = hash('sha256', static::getKey($key), true);
         $ct = sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($plain, static::class, $nonce, $keyBin);
 
         return url_safe_encode($nonce . $ct);
@@ -212,7 +215,7 @@ class Crypto
         }
 
         $nonceLen = SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES;
-        $keyBin = hash('sha256', self::getKey($key), true);
+        $keyBin = hash('sha256', static::getKey($key), true);
         try {
             $plain = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(substr($bin, $nonceLen), static::class, substr($bin, 0, $nonceLen), $keyBin);
         } catch (\Throwable $e) {

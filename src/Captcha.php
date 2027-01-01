@@ -35,6 +35,12 @@ class Captcha
         self::$key = $key;
     }
 
+    /** 清空验证码独立密钥配置（适用于常驻内存框架清理） */
+    public static function reset(): void
+    {
+        self::$key = '';
+    }
+
     /**
      * 生成验证码图片、明文与 AEAD 签名密钥
      *

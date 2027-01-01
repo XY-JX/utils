@@ -47,10 +47,18 @@ class JwtTest extends TestCase
         $this->assertTrue(Jwt::isConfigured());
         $this->assertSame('global-jwt-secret-key-1234567890', Jwt::getKey());
 
-        // Jwt::setKey 与 Crypto::setKey 相互独立
+        // Jwt::setKey / setCipher / reset 与 Crypto 相互独立
         Crypto::setKey('other-global-crypto-key-16b');
+        Crypto::setCipher('aes-256-cbc', 'v2.');
+        Jwt::setCipher('aes-128-gcm', 'j1.');
         $this->assertSame('global-jwt-secret-key-1234567890', Jwt::getKey());
         $this->assertSame('other-global-crypto-key-16b', Crypto::getKey());
+        $this->assertSame('aes-256-cbc', Crypto::getCipher());
+        $this->assertSame('aes-128-gcm', Jwt::getCipher());
+        Jwt::reset();
+        $this->assertSame('aes-256-cbc', Crypto::getCipher());
+        $this->assertSame('v2.', substr(Crypto::encrypt('ok'), 0, 3));
+        Jwt::setKey('global-jwt-secret-key-1234567890');
 
         $user = ['id' => 88, 'name' => 'Alice'];
         $auth = ['role' => 'admin', 'perms' => ['read', 'write']];

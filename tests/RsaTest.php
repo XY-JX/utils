@@ -139,6 +139,15 @@ class RsaTest extends TestCase
             $this->assertNotEmpty($e->getMessage());
         }
 
+        Rsa::setKeys(self::$pairB['publicKey'], self::$pairB['privateKey'], 'secret-pass-123');
+        Rsa::setKeys('', '');
+        try {
+            Rsa::encrypt(['a' => 1]);
+            $this->fail('setKeys 双空串清空后调用 encrypt 应抛出 RuntimeException');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('私钥', $e->getMessage());
+        }
+
         Rsa::reset();
         try {
             Rsa::encrypt(['a' => 1]);

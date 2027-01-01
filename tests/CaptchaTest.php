@@ -121,6 +121,11 @@ class CaptchaTest extends TestCase
             $this->assertNotEmpty($e->getMessage());
         }
 
+        // Captcha::reset() 清空独立密钥后自动回退全局 Crypto 密钥
+        Captcha::reset();
+        $afterReset = Captcha::create(['code' => '1357']);
+        $this->assertTrue(Captcha::check('1357', $afterReset['key']));
+
         Captcha::setKey('');
 
         // 清空全部密钥时报错包含 Captcha 类名

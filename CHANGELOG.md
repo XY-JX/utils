@@ -2,6 +2,19 @@
 
 本项目所有重要变更均记录于此文件。
 
+## [1.1.1] - 2027-01-01
+
+### Added
+
+- `Captcha` 新增 `reset(): void` 方法，与 `Crypto`、`Encryption`、`Jwt`、`Rsa`、`Sign` 保持一致的静态配置清理入口。
+
+### Fixed
+
+- 修复 `Jwt` 未独立声明 `$ciphers` / `$prefix` 导致调用 `Jwt::setCipher()` 或 `Jwt::reset()` 时污染 `Crypto` 算法配置的问题。
+- 修复 `Crypto::encrypt()` / `decrypt()` / `seal()` / `open()` 使用 `self::getKey()` 导致 `Jwt::encrypt()` / `Jwt::seal()` 未能使用 `Jwt` 自身密钥的问题。
+- 优化 `Crypto::decrypt()` 的前缀匹配逻辑（提取 `resolveCipher()`），修复设置空前缀 `''` 后升级版本前缀时无法解密无前缀旧密文的问题。
+- 修复 `Rsa::setKeys('', '')` 抛出 `InvalidArgumentException` 的问题，现与 `Sign::setKeys('', '')` 行为一致，支持双空串清空配置。
+
 ## [1.1.0] - 2027-01-01
 
 ### Added

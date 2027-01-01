@@ -139,25 +139,7 @@ class Crypto
      */
     public static function decrypt(string $payload, string $key = '')
     {
-        $ciphers = static::$ciphers;
-        $cipher = $ciphers[''] ?? static::getCipher();
-        $raw = $payload;
-        if (count($ciphers) > 1) {
-            uksort($ciphers, static function (string $a, string $b): int {
-                return strlen($b) <=> strlen($a);
-            });
-        }
-        foreach ($ciphers as $prefix => $algo) {
-            if ($prefix === '') {
-                continue;
-            }
-            if (strncmp($payload, $prefix, strlen($prefix)) === 0) {
-                $cipher = $algo;
-                $raw = substr($payload, strlen($prefix));
-                break;
-            }
-        }
-
+        [$cipher, $raw] = self::resolveCipher($payload);
         $bin = url_safe_decode($raw);
         if ($bin === false) {
             return false;
@@ -223,6 +205,34 @@ class Crypto
         }
 
         return $plain === false ? false : decode_data($plain);
+    }
+
+    /**
+     * 根据密文前缀匹配对应的解密算法与原始密文体
+     *
+     * @param string $payload 带前缀或无前缀密文
+     * @return array{0: string, 1: string}
+     */
+    private static function resolveCipher(string $payload): array
+    {
+        $ciphers = static::$ciphers;
+        $cipher = static::getCipher();
+        if (count($ciphers) > 1) {
+            uksort($ciphers, static function (string $a, string $b): int {
+                return strlen($b) <=> strlen($a);
+            });
+        }
+        foreach ($ciphers as $prefix => $algo) {
+            $len = strlen($prefix);
+            if ($len === 0) {
+                $cipher = $algo;
+                continue;
+            }
+            if (strncmp($payload, $prefix, $len) === 0) {
+                return [$algo, substr($payload, $len)];
+            }
+        }
+        return [$cipher, $payload];
     }
 
     /** 从环境变量或 Laravel 配置读取默认密钥 */

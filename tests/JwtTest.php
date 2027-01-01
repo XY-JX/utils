@@ -44,6 +44,7 @@ class JwtTest extends TestCase
     {
         $this->assertFalse(method_exists(Jwt::class, 'set'));
         $this->assertFalse(method_exists(Jwt::class, 'get'));
+        $this->assertTrue(Jwt::isConfigured());
         $this->assertSame('global-jwt-secret-key-1234567890', Jwt::getKey());
 
         // Jwt::setKey 与 Crypto::setKey 相互独立
@@ -62,6 +63,15 @@ class JwtTest extends TestCase
         $token = $res['token'];
         $this->assertTrue(Jwt::verify($token));
 
+        // 新式无 by-ref 入口 Jwt::parse()
+        $parsed = Jwt::parse($token);
+        $this->assertSame($user, $parsed['user']);
+        $this->assertSame($res['uuid'], $parsed['uuid']);
+        $this->assertSame($auth, $parsed['auth']);
+        $this->assertSame($res['iat'], $parsed['iat']);
+        $this->assertSame($res['exp'], $parsed['exp']);
+
+        // 原 getUser() 引用输出保持兼容
         $uuid = null;
         $outAuth = null;
         $iat = null;
@@ -129,6 +139,8 @@ class JwtTest extends TestCase
     /** 测试非法短密钥抛出 InvalidArgumentException、未配置密钥抛出 RuntimeException */
     public function testInvalidAndMissingKeyThrows(): void
     {
+        $validToken = Jwt::getToken(['id' => 1], [], 60)['token'];
+
         try {
             Jwt::setKey('short');
             $this->fail('过短密钥应抛出 InvalidArgumentException');
@@ -143,7 +155,31 @@ class JwtTest extends TestCase
             $this->assertNotEmpty($e->getMessage());
         }
 
+        try {
+            Jwt::verify($validToken, 'short');
+            $this->fail('verify 传入过短密钥应抛出 InvalidArgumentException');
+        } catch (InvalidArgumentException $e) {
+            $this->assertNotEmpty($e->getMessage());
+        }
+
         $this->resetKeys();
+        $this->assertFalse(Jwt::verify(''));
+        $this->assertSame([], Jwt::parse(''));
+
+        try {
+            Jwt::verify($validToken);
+            $this->fail('未配置密钥调用 verify 应抛出 RuntimeException');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString(Jwt::class, $e->getMessage());
+        }
+
+        try {
+            Jwt::parse($validToken);
+            $this->fail('未配置密钥调用 parse 应抛出 RuntimeException');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString(Jwt::class, $e->getMessage());
+        }
+
         $this->expectException(RuntimeException::class);
         Jwt::getToken(['id' => 1]);
     }

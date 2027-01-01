@@ -19,14 +19,6 @@ class Jwt extends Crypto
     /** @var string 独立 JWT 密钥（为空时回退全局默认密钥） */
     protected static $key = '';
 
-    /** @var array<string, string> 独立 AEAD 算法版本映射 */
-    protected static $aeads = [
-        's1.' => 'xchacha20-poly1305-ietf',
-    ];
-
-    /** @var string 当前 AEAD 令牌使用的版本前缀 */
-    protected static $aeadPrefix = 's1.';
-
     private const DEFAULTS = ['key' => '', 'iss' => 'xy-jx', 'aud' => 'xy-jx', 'type' => 'Bearer', 'expires' => 604800];
 
     /**

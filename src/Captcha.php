@@ -19,7 +19,7 @@ class Captcha
 {
     private const CODE_SET = '2345678abcdefhijkmnpqrstuvwxyzABCDEFGHJKLMNPQRTUVWXY';
 
-    /** @var string 验证码独立密钥（为空时回退全局默认密钥或 APP_KEY） */
+    /** @var string 验证码独立密钥（为空时回退全局默认密钥） */
     private static $key = '';
 
     private function __construct()
@@ -35,43 +35,6 @@ class Captcha
         self::$key = $key;
     }
 
-    /** 获取验证码当前生效密钥：局部覆盖 -> Captcha 密钥 -> 全局默认密钥 / APP_KEY / Laravel config */
-    public static function getKey(string $override = ''): string
-    {
-        if ($override !== '') {
-            if (strlen($override) < Crypto::MIN_KEY_LEN) {
-                throw new InvalidArgumentException('密钥长度不能少于 ' . Crypto::MIN_KEY_LEN . ' 字节。');
-            }
-            return $override;
-        }
-
-        if (self::$key !== '') {
-            return self::$key;
-        }
-
-        try {
-            return Crypto::getKey();
-        } catch (RuntimeException $e) {
-            throw new RuntimeException(self::class . ' 未配置有效密钥，请调用 Captcha::setKey()、Crypto::setKey() 或设置环境变量 APP_KEY。');
-        }
-    }
-
-    /** 检查验证码是否已配置有效密钥 */
-    public static function isConfigured(): bool
-    {
-        try {
-            return strlen(self::getKey()) >= Crypto::MIN_KEY_LEN;
-        } catch (RuntimeException $e) {
-            return false;
-        }
-    }
-
-    /** 清空验证码独立密钥配置（适用于常驻内存框架清理） */
-    public static function reset(): void
-    {
-        self::$key = '';
-    }
-
     /**
      * 生成验证码图片、明文与 AEAD 签名密钥
      *
@@ -80,7 +43,7 @@ class Captcha
      */
     public static function create(array $config = []): array
     {
-        $secretKey = self::getKey((string)($config['secretKey'] ?? ''));
+        $secretKey = self::resolveKey($config);
         $expire = (int)($config['expire'] ?? 300);
         $length = max(1, (int)($config['length'] ?? 4));
         $fixed = trim((string)($config['code'] ?? ''));
@@ -142,8 +105,7 @@ class Captcha
             throw new InvalidArgumentException('onVerified 回调必须为可调用对象或 null。');
         }
 
-        $secretKey = self::getKey((string)($config['secretKey'] ?? ''));
-        $data = Crypto::open($key, $secretKey);
+        $data = Crypto::open($key, self::resolveKey($config));
         if (!is_array($data) || ($data['t'] ?? '') !== 'captcha') {
             return false;
         }
@@ -155,6 +117,21 @@ class Captcha
         }
 
         return $onVerified === null || call_user_func($onVerified, $key, $code) !== false;
+    }
+
+    /**
+     * 解析本次调用的有效密钥：局部 secretKey -> Captcha 密钥 -> 全局默认密钥
+     *
+     * @param array<string, mixed> $config 配置项
+     * @return string
+     */
+    private static function resolveKey(array $config): string
+    {
+        $secretKey = (string)($config['secretKey'] ?? '') ?: self::$key;
+        if ($secretKey === '' && !Crypto::isConfigured()) {
+            throw new RuntimeException(self::class . ' 未配置有效密钥，请调用 Captcha::setKey()、Crypto::setKey() 或设置环境变量 APP_KEY。');
+        }
+        return $secretKey;
     }
 
     /** 生成指定长度的加密安全随机验证码字符 */

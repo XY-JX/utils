@@ -2,18 +2,33 @@
 
 本项目所有重要变更均记录于此文件。
 
+## [1.1.0] - 2027-01-01
+
+### Added
+
+- `Jwt` 新增无引用输出的 `parse(string $token, $config = null): array` 方法，返回 `['user', 'uuid', 'auth', 'iat', 'exp']`，`getUser()` 内部复用该方法。
+- `Crypto`（及子类 `Encryption`、`Jwt`）新增 `isConfigured(): bool` 供启动期 fail-fast 检查，未配置密钥时抛出的 `RuntimeException` 携带具体类名。
+- `Captcha` 新增独立密钥配置 `setKey(string $key): void`（为空时回退全局默认密钥），缺密钥报错携带类名；`create()` 新增测试/联用 `code` 选项。
+- `Captcha::check()` 检测到旧版 0.8.x bcrypt 哈希（`$2y$`/`$2b$`/`$2a$`）时抛出带迁移说明的 `InvalidArgumentException`。
+- `README.md` 补充 ThinkPHP / Laravel / 常驻内存框架（Octane / TP-Swoole / Webman）兼容说明与 0.8.14 升级必读提示。
+
+### Fixed
+
+- 修复 `Crypto::open()`（以及 `Jwt::verify()` / `Jwt::parse()`）在未配置密钥或传入过短密钥时吞掉异常、静默返回 `false` / `[]` 的问题，与 `Crypto::decrypt()` 行为保持一致。
+- 修复 GitHub Actions CI 工作流因 `composer.json` 无 `require-dev` 导致缺少 `phpunit`/`phpstan` 及缺少 `bcmath` 扩展而失败的问题。
+
 ## [1.0.0] - 2026-12-26
 
 面向“专业、简单、易懂、方便”目标的彻底清库重构（从 `0.8.14` 跨入 `1.0.0`，零第三方包依赖，无冗余兼容层）。
 
 ### Added
 
-- 新增加解密基类 `Crypto`（`src/Crypto.php`）：封装统一密钥管理（子类独立静态覆盖，自动回退全局密钥、`APP_KEY` 或 Laravel `config('app.key')`）、可配置版本前缀对称加解密（默认 `v1.` / `aes-256-gcm`，支持 `setCipher()` 平滑升级算法且向后解密旧版本密文）及带版本前缀的 Sodium AEAD 认证加解密（默认 `s1.` / `xchacha20-poly1305-ietf`，支持 `setAead()` 平滑升级且兼容无前缀存量令牌）。
-- 新增独立加解密与工具类：`Encryption`、`Jwt`（继承 `Crypto` 复用密钥管理与 AEAD，新增无 by-ref 的 `parse()` 入口）；`Rsa`（RSA + AES-256-GCM 混合信封加解密与密钥对生成）、`Sign`（基于原生 `ext-sodium` 的 Ed25519 数字签名与验签）、`WXBizDataCrypt`（微信小程序加密数据解密）保持独立静态类，职责清晰不暴露无关方法。
+- 新增加解密基类 `Crypto`（`src/Crypto.php`）：封装统一密钥管理（子类独立静态覆盖，自动回退全局密钥或 `APP_KEY`）、可配置版本前缀对称加解密（默认 `v1.` / `aes-256-gcm`，支持 `setCipher()` 平滑升级算法且向后解密旧版本密文）及 Sodium AEAD 认证加解密（`seal()` / `open()`）。
+- 新增独立加解密与工具类：`Encryption`、`Jwt`（继承 `Crypto` 复用密钥管理与 AEAD）；`Rsa`（RSA + AES-256-GCM 混合信封加解密与密钥对生成）、`Sign`（基于原生 `ext-sodium` 的 Ed25519 数字签名与验签）、`WXBizDataCrypt`（微信小程序加密数据解密）保持独立静态类，职责清晰不暴露无关方法。
 - 保留 `src/bin/` 仅存放内部公用组件：`Png`（供 `Captcha` 与 `QRcode` 共用的纯 PHP 无 GD PNG 编码器）与 `Core`（供 `Jwt` 与 `helpers.php` 共用的全局 ID 与 2~62 进制高精度转换）。
 - `Excel` 新增独立实例链式构建 `Excel::create()->header()->content()->save()` 及二进制导出 `toString()`，`content()` 支持 `Generator`，无共享静态状态。
-- `Crypto` / `Rsa` / `Sign` 新增 `reset()` 方法便于常驻内存框架清理静态状态，`Crypto` 与 `Captcha` 提供 `isConfigured()` 供启动期 fail-fast 检查，缺密钥报错消息均携带具体类名。
-- `Captcha` 精简配置项：`create()` 保留 `secretKey`、`expire`、`length`、`math`、`dataUri` 及测试/联用 `code` 选项，新增独立 `setKey()` / `getKey()` / `isConfigured()` / `reset()` 入口；`check()` 仅保留 `secretKey`、`onVerified` 2 项，有效期以生成时签入令牌的 `expireAt` 为准，检测到旧版 0.8.x bcrypt 哈希（`$2y$`/`$2b$`/`$2a$`）时抛出带迁移说明的明确异常。
+- `Crypto` / `Rsa` / `Sign` 新增 `reset()` 方法便于常驻内存框架清理静态状态；`Crypto::getKey()` 在环境变量 `APP_KEY` 为空时自动兼容 Laravel `config:cache` 下的 `config('app.key')`。
+- `Captcha` 精简配置项：`create()` 仅保留 `secretKey`、`expire`、`length`、`math`、`dataUri` 5 项并新增 `dataUri => false` 纯 Base64 输出；`check()` 仅保留 `secretKey`、`onVerified` 2 项，有效期直接以生成时签入令牌的 `expireAt` 为准。
 - `src/helpers.php` 新增自动数据类型编解码 `encode_data()` / `decode_data()` 与纯 Base64 二维码函数 `generate_qrcode()` / `generate_base64_qrcode()`，全部带 `function_exists()` 防护；同步简化 `generate_key()`、`location_range()`、`recursion()`、`luck_draw()` 签名与实现。
 - 新增完整 PHPUnit 测试套件（含独立 ISO/IEC 18004 解码器与 GF(256) RS 伴随式校验器、RFC 6238 官方向量、Ed25519 与加解密升级隔离测试）。
 

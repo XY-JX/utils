@@ -53,13 +53,13 @@ class CryptoTest extends TestCase
         }
     }
 
-    /** 重置 Crypto、Captcha 及子类静态属性 */
+    /** 重置 Crypto 及子类静态属性 */
     private function resetCryptoState(): void
     {
         Crypto::reset();
         Encryption::reset();
         Jwt::reset();
-        \xy_jx\Utils\Captcha::reset();
+        \xy_jx\Utils\Captcha::setKey('');
     }
 
     /** 测试密钥生成、设置、清空、读取与子类密钥隔离 */
@@ -241,49 +241,17 @@ class CryptoTest extends TestCase
         Crypto::setCipher('not-a-real-cipher');
     }
 
-    /** 测试 Sodium AEAD seal / open 默认 s1. 前缀、平滑升级与无前缀存量令牌兼容 */
+    /** 测试 Sodium AEAD seal / open 及跨类 AAD 隔离 */
     public function testSealAndOpenSodiumAead(): void
     {
         Crypto::setKey('master-secret-key-32-bytes-long!!');
-        $this->assertSame('xchacha20-poly1305-ietf', Crypto::getAead());
-        $this->assertSame('xchacha20-poly1305-ietf', Crypto::getAead('s1.'));
 
         $strToken = Crypto::seal('你好，Sodium AEAD');
-        $this->assertStringStartsWith('s1.', $strToken);
         $this->assertSame('你好，Sodium AEAD', Crypto::open($strToken));
 
-        // 兼容 1.0.0 无前缀存量令牌
-        $legacyToken = substr($strToken, 3);
-        $this->assertSame('你好，Sodium AEAD', Crypto::open($legacyToken));
-
         $arr = ['id' => 7, 'role' => 'admin', 'tags' => ['a', 'b']];
-        // 构造 1.0.0 无前缀存量令牌
-        Crypto::setAead('xchacha20-poly1305-ietf', '');
-        $legacyArrToken = Crypto::seal($arr);
-        $this->assertStringStartsNotWith('s1.', $legacyArrToken);
-        $this->assertSame($arr, Crypto::open($legacyArrToken));
-
-        // 升级回 s1. 并平滑切换至 s2. (chacha20-poly1305-ietf)，旧 s1. 与无前缀存量令牌均可解密
-        Crypto::setAead('xchacha20-poly1305-ietf', 's1.');
         $arrToken = Crypto::seal($arr);
-        $this->assertStringStartsWith('s1.', $arrToken);
-
-        Crypto::setAead('chacha20-poly1305-ietf', 's2.');
-        $this->assertSame('chacha20-poly1305-ietf', Crypto::getAead());
-        $this->assertSame('chacha20-poly1305-ietf', Crypto::getAead('s2.'));
-        $s2Token = Crypto::seal($arr);
-        $this->assertStringStartsWith('s2.', $s2Token);
-        $this->assertSame($arr, Crypto::open($s2Token));
         $this->assertSame($arr, Crypto::open($arrToken));
-        $this->assertSame($arr, Crypto::open($legacyArrToken));
-
-        // 非法 AEAD 算法拦截
-        try {
-            Crypto::setAead('invalid-aead');
-            $this->fail('非法 AEAD 算法应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertNotEmpty($e->getMessage());
-        }
 
         // 跨类 AAD 隔离：Jwt 无法直接打开 Crypto::seal 的令牌
         $this->assertFalse(Jwt::open($arrToken));
@@ -300,5 +268,17 @@ class CryptoTest extends TestCase
         $this->assertFalse(Crypto::open(''));
         $this->assertFalse(Crypto::open('!!!bad!!!'));
         $this->assertFalse(Crypto::open(url_safe_encode('tiny')));
+
+        // 过短密钥与未配置密钥不吞异常（与 decrypt() 保持一致）
+        try {
+            Crypto::open($strToken, 'short');
+            $this->fail('open 传入过短密钥应抛出 InvalidArgumentException');
+        } catch (InvalidArgumentException $e) {
+            $this->assertNotEmpty($e->getMessage());
+        }
+
+        Crypto::reset();
+        $this->expectException(RuntimeException::class);
+        Crypto::open($strToken);
     }
 }

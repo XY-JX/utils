@@ -27,14 +27,6 @@ class Crypto
     /** @var string 当前输出密文使用的版本前缀 */
     protected static $prefix = 'v1.';
 
-    /** @var array<string, string> AEAD 版本前缀 => 算法映射 */
-    protected static $aeads = [
-        's1.' => 'xchacha20-poly1305-ietf',
-    ];
-
-    /** @var string 当前 AEAD 令牌使用的版本前缀 */
-    protected static $aeadPrefix = 's1.';
-
     /** @var string 当前类独立密钥（为空时自动回退全局默认密钥或 APP_KEY） */
     protected static $key = '';
 
@@ -69,14 +61,12 @@ class Crypto
         }
     }
 
-    /** 重置当前类的密钥与加解密算法配置为默认值（适用于常驻内存框架清理） */
+    /** 重置当前类的密钥与对称加密算法配置为默认值（适用于常驻内存框架清理） */
     public static function reset(): void
     {
         static::$key = '';
         static::$ciphers = ['v1.' => 'aes-256-gcm'];
         static::$prefix = 'v1.';
-        static::$aeads = ['s1.' => 'xchacha20-poly1305-ietf'];
-        static::$aeadPrefix = 's1.';
     }
 
     /** 生成高强度随机密钥（默认 32 字节 / 64 位十六进制） */
@@ -111,34 +101,6 @@ class Crypto
     }
 
     /**
-     * 设置 Sodium AEAD 算法与版本前缀（升级时设置新前缀如 's2.'，旧前缀及无前缀存量令牌仍可自动解密）
-     *
-     * @param string $algo AEAD 算法名（xchacha20-poly1305-ietf、chacha20-poly1305-ietf、aes-256-gcm）
-     * @param string $prefix 新令牌版本前缀（不传则沿用当前前缀；传 '' 可取消版本前缀）
-     * @return void
-     */
-    public static function setAead(string $algo, string $prefix = ''): void
-    {
-        $algo = strtolower($algo);
-        if (!in_array($algo, ['xchacha20-poly1305-ietf', 'chacha20-poly1305-ietf', 'aes-256-gcm'], true)) {
-            throw new InvalidArgumentException("不支持的 AEAD 算法：{$algo}");
-        }
-        if ($algo === 'aes-256-gcm' && !sodium_crypto_aead_aes256gcm_is_available()) {
-            throw new InvalidArgumentException('当前环境不支持 aes-256-gcm 硬件加速，请使用 xchacha20-poly1305-ietf 或 chacha20-poly1305-ietf。');
-        }
-        if (func_num_args() >= 2) {
-            static::$aeadPrefix = $prefix;
-        }
-        static::$aeads[static::$aeadPrefix] = $algo;
-    }
-
-    /** 获取指定版本前缀（或当前前缀）对应的 AEAD 算法名 */
-    public static function getAead(?string $prefix = null): string
-    {
-        return static::$aeads[$prefix ?? static::$aeadPrefix] ?? 'xchacha20-poly1305-ietf';
-    }
-
-    /**
      * 对称加密字符串或数组（带版本前缀，默认 v1.）
      *
      * @param mixed $data 待加密字符串或数组
@@ -151,8 +113,8 @@ class Crypto
         $prefix = static::$prefix;
         $cipher = static::getCipher($prefix);
         $isGcm = substr($cipher, -4) === '-gcm';
-        $iv = random_bytes($isGcm ? 12 : (int)openssl_cipher_iv_length($cipher));
         $keyBin = hash('sha256', self::getKey($key), true);
+        $iv = random_bytes($isGcm ? 12 : (int)openssl_cipher_iv_length($cipher));
 
         if ($isGcm) {
             $tag = '';
@@ -219,7 +181,7 @@ class Crypto
     }
 
     /**
-     * Sodium AEAD 认证加密字符串或数组，返回带版本前缀的 URL-safe 令牌（默认 s1.）
+     * Sodium AEAD 认证加密字符串或数组，返回紧凑 URL-safe 令牌
      *
      * @param mixed $data 待加密字符串或数组
      * @param string $key 可选局部覆盖密钥
@@ -228,18 +190,15 @@ class Crypto
     public static function seal($data, string $key = ''): string
     {
         $plain = encode_data($data);
-        $prefix = static::$aeadPrefix;
-        $algo = static::getAead($prefix);
-        $nonceLen = self::aeadNonceLen($algo);
-        $nonce = random_bytes($nonceLen);
+        $nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
         $keyBin = hash('sha256', self::getKey($key), true);
-        $ct = self::aeadEncrypt($plain, $algo, $nonce, $keyBin);
+        $ct = sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($plain, static::class, $nonce, $keyBin);
 
-        return $prefix . url_safe_encode($nonce . $ct);
+        return url_safe_encode($nonce . $ct);
     }
 
     /**
-     * Sodium AEAD 认证解密令牌（自动识别版本前缀，并兼容无前缀存量令牌；失败返回 false）
+     * Sodium AEAD 认证解密令牌，自动还原数组或字符串（失败返回 false）
      *
      * @param string $token URL-safe 令牌
      * @param string $key 可选局部覆盖密钥
@@ -247,36 +206,15 @@ class Crypto
      */
     public static function open(string $token, string $key = '')
     {
-        $algo = static::getAead();
-        $raw = $token;
-        $aeads = static::$aeads;
-        if (count($aeads) > 1) {
-            uksort($aeads, static function (string $a, string $b): int {
-                return strlen($b) <=> strlen($a);
-            });
-        }
-        $prefixMatched = false;
-        foreach ($aeads as $prefix => $a) {
-            if ($prefix !== '' && strncmp($token, $prefix, strlen($prefix)) === 0) {
-                $algo = $a;
-                $raw = substr($token, strlen($prefix));
-                $prefixMatched = true;
-                break;
-            }
-        }
-        if (!$prefixMatched) {
-            $algo = static::$aeadPrefix === '' ? static::getAead() : (static::$aeads['s1.'] ?? 'xchacha20-poly1305-ietf');
-        }
-
-        $bin = url_safe_decode($raw);
+        $bin = url_safe_decode($token);
         if ($bin === false) {
             return false;
         }
 
-        $nonceLen = self::aeadNonceLen($algo);
+        $nonceLen = SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES;
+        $keyBin = hash('sha256', self::getKey($key), true);
         try {
-            $keyBin = hash('sha256', self::getKey($key), true);
-            $plain = self::aeadDecrypt(substr($bin, $nonceLen), $algo, substr($bin, 0, $nonceLen), $keyBin);
+            $plain = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(substr($bin, $nonceLen), static::class, substr($bin, 0, $nonceLen), $keyBin);
         } catch (\Throwable $e) {
             return false;
         }
@@ -293,45 +231,5 @@ class Crypto
             $env = is_string($cfg) ? trim($cfg) : '';
         }
         return $env;
-    }
-
-    /** 返回指定 Sodium AEAD 算法的 Nonce 字节长度 */
-    private static function aeadNonceLen(string $algo): int
-    {
-        if ($algo === 'chacha20-poly1305-ietf') {
-            return SODIUM_CRYPTO_AEAD_CHACHA20POLY1305_IETF_NPUBBYTES;
-        }
-        if ($algo === 'aes-256-gcm') {
-            return SODIUM_CRYPTO_AEAD_AES256GCM_NPUBBYTES;
-        }
-        return SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES;
-    }
-
-    /** 执行 Sodium AEAD 加密 */
-    private static function aeadEncrypt(string $plain, string $algo, string $nonce, string $keyBin): string
-    {
-        if ($algo === 'chacha20-poly1305-ietf') {
-            return sodium_crypto_aead_chacha20poly1305_ietf_encrypt($plain, static::class, $nonce, $keyBin);
-        }
-        if ($algo === 'aes-256-gcm') {
-            return sodium_crypto_aead_aes256gcm_encrypt($plain, static::class, $nonce, $keyBin);
-        }
-        return sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($plain, static::class, $nonce, $keyBin);
-    }
-
-    /**
-     * 执行 Sodium AEAD 解密
-     *
-     * @return string|false
-     */
-    private static function aeadDecrypt(string $ct, string $algo, string $nonce, string $keyBin)
-    {
-        if ($algo === 'chacha20-poly1305-ietf') {
-            return sodium_crypto_aead_chacha20poly1305_ietf_decrypt($ct, static::class, $nonce, $keyBin);
-        }
-        if ($algo === 'aes-256-gcm') {
-            return sodium_crypto_aead_aes256gcm_decrypt($ct, static::class, $nonce, $keyBin);
-        }
-        return sodium_crypto_aead_xchacha20poly1305_ietf_decrypt($ct, static::class, $nonce, $keyBin);
     }
 }

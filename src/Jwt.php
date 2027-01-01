@@ -19,6 +19,14 @@ class Jwt extends Crypto
     /** @var string 独立 JWT 密钥（为空时回退全局默认密钥） */
     protected static $key = '';
 
+    /** @var array<string, string> 独立 AEAD 算法版本映射 */
+    protected static $aeads = [
+        's1.' => 'xchacha20-poly1305-ietf',
+    ];
+
+    /** @var string 当前 AEAD 令牌使用的版本前缀 */
+    protected static $aeadPrefix = 's1.';
+
     private const DEFAULTS = ['key' => '', 'iss' => 'xy-jx', 'aud' => 'xy-jx', 'type' => 'Bearer', 'expires' => 604800];
 
     /**
@@ -55,6 +63,29 @@ class Jwt extends Crypto
     }
 
     /**
+     * 校验并解析令牌载荷，返回 ['user', 'uuid', 'auth', 'iat', 'exp']（无效令牌返回空数组）
+     *
+     * @param string $token 加密令牌
+     * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
+     * @return array<string, mixed>
+     */
+    public static function parse(string $token, $config = null): array
+    {
+        $data = self::checkToken($token, self::parseConfig($config));
+        if ($data === []) {
+            return [];
+        }
+
+        return [
+            'user' => $data['user'] ?? [],
+            'uuid' => $data['uuid'] ?? null,
+            'auth' => $data['auth'] ?? [],
+            'iat'  => $data['iat'] ?? 0,
+            'exp'  => $data['exp'] ?? 0,
+        ];
+    }
+
+    /**
      * 通过有效令牌获取用户信息及可选的 uuid、auth、iat 引用输出
      *
      * @param string $token 加密令牌
@@ -66,12 +97,12 @@ class Jwt extends Crypto
      */
     public static function getUser(string $token, &$uuid = null, &$auth = null, &$iat = null, $config = null): array
     {
-        $data = self::checkToken($token, self::parseConfig($config));
-        $uuid = $data['uuid'] ?? null;
-        $auth = $data['auth'] ?? [];
-        $iat = $data['iat'] ?? 0;
+        $parsed = self::parse($token, $config);
+        $uuid = $parsed['uuid'] ?? null;
+        $auth = $parsed['auth'] ?? [];
+        $iat = $parsed['iat'] ?? 0;
 
-        return $data['user'] ?? [];
+        return $parsed['user'] ?? [];
     }
 
     /**

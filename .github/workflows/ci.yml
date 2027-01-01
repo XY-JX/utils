@@ -22,14 +22,16 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: ctype, json, libxml, mbstring, openssl, pcre, simplexml, sodium, zlib
+          extensions: bcmath, ctype, json, libxml, mbstring, openssl, pcre, simplexml, sodium, zlib
           coverage: none
 
       - name: Validate composer.json
         run: composer validate --strict --no-check-publish
 
       - name: Install dependencies
-        run: composer update --prefer-dist --no-interaction --no-progress
+        run: |
+          composer require --dev --no-update "phpunit/phpunit:^9.6.39"
+          composer update --prefer-dist --no-interaction --no-progress
 
       - name: Run PHPUnit
         run: vendor/bin/phpunit
@@ -50,11 +52,13 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: ctype, json, libxml, mbstring, openssl, pcre, simplexml, sodium, zlib
+          extensions: bcmath, ctype, json, libxml, mbstring, openssl, pcre, simplexml, sodium, zlib
           coverage: none
 
       - name: Install dependencies
-        run: composer update --prefer-dist --no-interaction --no-progress
+        run: |
+          composer require --dev --no-update "phpstan/phpstan:^1.12.34"
+          composer update --prefer-dist --no-interaction --no-progress
 
       - name: Run PHPStan
         run: vendor/bin/phpstan analyse --no-progress

@@ -7,6 +7,7 @@
 namespace xy_jx\Utils;
 
 use InvalidArgumentException;
+use RuntimeException;
 use xy_jx\Utils\bin\Png;
 
 /**
@@ -18,23 +19,76 @@ class Captcha
 {
     private const CODE_SET = '2345678abcdefhijkmnpqrstuvwxyzABCDEFGHJKLMNPQRTUVWXY';
 
+    /** @var string 验证码独立密钥（为空时回退全局默认密钥或 APP_KEY） */
+    private static $key = '';
+
     private function __construct()
     {
+    }
+
+    /** 设置验证码独立密钥（为空时回退全局默认密钥） */
+    public static function setKey(string $key): void
+    {
+        if ($key !== '' && strlen($key) < Crypto::MIN_KEY_LEN) {
+            throw new InvalidArgumentException('密钥长度不能少于 ' . Crypto::MIN_KEY_LEN . ' 字节。');
+        }
+        self::$key = $key;
+    }
+
+    /** 获取验证码当前生效密钥：局部覆盖 -> Captcha 密钥 -> 全局默认密钥 / APP_KEY / Laravel config */
+    public static function getKey(string $override = ''): string
+    {
+        if ($override !== '') {
+            if (strlen($override) < Crypto::MIN_KEY_LEN) {
+                throw new InvalidArgumentException('密钥长度不能少于 ' . Crypto::MIN_KEY_LEN . ' 字节。');
+            }
+            return $override;
+        }
+
+        if (self::$key !== '') {
+            return self::$key;
+        }
+
+        try {
+            return Crypto::getKey();
+        } catch (RuntimeException $e) {
+            throw new RuntimeException(self::class . ' 未配置有效密钥，请调用 Captcha::setKey()、Crypto::setKey() 或设置环境变量 APP_KEY。');
+        }
+    }
+
+    /** 检查验证码是否已配置有效密钥 */
+    public static function isConfigured(): bool
+    {
+        try {
+            return strlen(self::getKey()) >= Crypto::MIN_KEY_LEN;
+        } catch (RuntimeException $e) {
+            return false;
+        }
+    }
+
+    /** 清空验证码独立密钥配置（适用于常驻内存框架清理） */
+    public static function reset(): void
+    {
+        self::$key = '';
     }
 
     /**
      * 生成验证码图片、明文与 AEAD 签名密钥
      *
-     * @param array<string, mixed> $config 可配置项：secretKey, expire, length, math, dataUri
+     * @param array<string, mixed> $config 可配置项：secretKey, expire, length, math, dataUri, code（仅测试/联调用，生产勿传）
      * @return array{key: string, code: string, img: string}
      */
     public static function create(array $config = []): array
     {
-        $secretKey = (string)($config['secretKey'] ?? '');
+        $secretKey = self::getKey((string)($config['secretKey'] ?? ''));
         $expire = (int)($config['expire'] ?? 300);
         $length = max(1, (int)($config['length'] ?? 4));
+        $fixed = trim((string)($config['code'] ?? ''));
 
-        if (!empty($config['math'])) {
+        if ($fixed !== '') {
+            $display = $fixed;
+            $code = strtolower($fixed);
+        } elseif (!empty($config['math'])) {
             $a = random_int(1, 30);
             $b = random_int(1, 30);
             if ($a < $b) {
@@ -74,8 +128,13 @@ class Captcha
     public static function check(string $code, string $key, array $config = []): bool
     {
         $code = strtolower(trim($code));
+        $key = trim($key);
         if ($code === '' || $key === '') {
             return false;
+        }
+
+        if (preg_match('/^\$2[aby]\$/', $key) === 1) {
+            throw new InvalidArgumentException('检测到旧版 0.8.x bcrypt 验证码哈希，1.0.0 已改为 Sodium AEAD 令牌，请重新生成验证码并清理旧缓存。');
         }
 
         $onVerified = $config['onVerified'] ?? null;
@@ -83,7 +142,8 @@ class Captcha
             throw new InvalidArgumentException('onVerified 回调必须为可调用对象或 null。');
         }
 
-        $data = Crypto::open($key, (string)($config['secretKey'] ?? ''));
+        $secretKey = self::getKey((string)($config['secretKey'] ?? ''));
+        $data = Crypto::open($key, $secretKey);
         if (!is_array($data) || ($data['t'] ?? '') !== 'captcha') {
             return false;
         }

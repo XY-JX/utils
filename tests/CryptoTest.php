@@ -53,12 +53,13 @@ class CryptoTest extends TestCase
         }
     }
 
-    /** 重置 Crypto 及子类静态属性 */
+    /** 重置 Crypto、Captcha 及子类静态属性 */
     private function resetCryptoState(): void
     {
         Crypto::reset();
         Encryption::reset();
         Jwt::reset();
+        \xy_jx\Utils\Captcha::reset();
     }
 
     /** 测试密钥生成、设置、清空、读取与子类密钥隔离 */
@@ -96,14 +97,25 @@ class CryptoTest extends TestCase
         $this->assertSame($override, Crypto::getKey($override));
     }
 
-    /** 测试未配置密钥抛出 RuntimeException、过短密钥抛出 InvalidArgumentException */
+    /** 测试未配置密钥抛出含类名的 RuntimeException、过短密钥抛出 InvalidArgumentException 及 isConfigured() */
     public function testMissingAndShortKeyExceptions(): void
     {
+        $this->assertFalse(Crypto::isConfigured());
+        $this->assertFalse(Encryption::isConfigured());
+        $this->assertFalse(Jwt::isConfigured());
+
         try {
             Crypto::getKey();
             $this->fail('未配置密钥应抛出 RuntimeException');
         } catch (RuntimeException $e) {
-            $this->assertNotEmpty($e->getMessage());
+            $this->assertStringContainsString(Crypto::class, $e->getMessage());
+        }
+
+        try {
+            Jwt::getKey();
+            $this->fail('Jwt 未配置密钥应抛出 RuntimeException');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString(Jwt::class, $e->getMessage());
         }
 
         try {
@@ -113,13 +125,12 @@ class CryptoTest extends TestCase
             $this->assertNotEmpty($e->getMessage());
         }
 
-        try {
-            Crypto::setKey('');
-            $this->assertTrue(true);
-        } catch (\Throwable $e) {
-            $this->fail('空字符串应允许用于清空密钥');
-        }
+        Crypto::setKey('valid-key-16-bytes!');
+        $this->assertTrue(Crypto::isConfigured());
+        $this->assertTrue(Encryption::isConfigured());
+        $this->assertTrue(Jwt::isConfigured());
 
+        Crypto::setKey('');
         $this->expectException(InvalidArgumentException::class);
         Crypto::getKey('still-short');
     }
@@ -230,17 +241,49 @@ class CryptoTest extends TestCase
         Crypto::setCipher('not-a-real-cipher');
     }
 
-    /** 测试 Sodium AEAD seal / open 及跨类 AAD 隔离 */
+    /** 测试 Sodium AEAD seal / open 默认 s1. 前缀、平滑升级与无前缀存量令牌兼容 */
     public function testSealAndOpenSodiumAead(): void
     {
         Crypto::setKey('master-secret-key-32-bytes-long!!');
+        $this->assertSame('xchacha20-poly1305-ietf', Crypto::getAead());
+        $this->assertSame('xchacha20-poly1305-ietf', Crypto::getAead('s1.'));
 
         $strToken = Crypto::seal('你好，Sodium AEAD');
+        $this->assertStringStartsWith('s1.', $strToken);
         $this->assertSame('你好，Sodium AEAD', Crypto::open($strToken));
 
+        // 兼容 1.0.0 无前缀存量令牌
+        $legacyToken = substr($strToken, 3);
+        $this->assertSame('你好，Sodium AEAD', Crypto::open($legacyToken));
+
         $arr = ['id' => 7, 'role' => 'admin', 'tags' => ['a', 'b']];
+        // 构造 1.0.0 无前缀存量令牌
+        Crypto::setAead('xchacha20-poly1305-ietf', '');
+        $legacyArrToken = Crypto::seal($arr);
+        $this->assertStringStartsNotWith('s1.', $legacyArrToken);
+        $this->assertSame($arr, Crypto::open($legacyArrToken));
+
+        // 升级回 s1. 并平滑切换至 s2. (chacha20-poly1305-ietf)，旧 s1. 与无前缀存量令牌均可解密
+        Crypto::setAead('xchacha20-poly1305-ietf', 's1.');
         $arrToken = Crypto::seal($arr);
+        $this->assertStringStartsWith('s1.', $arrToken);
+
+        Crypto::setAead('chacha20-poly1305-ietf', 's2.');
+        $this->assertSame('chacha20-poly1305-ietf', Crypto::getAead());
+        $this->assertSame('chacha20-poly1305-ietf', Crypto::getAead('s2.'));
+        $s2Token = Crypto::seal($arr);
+        $this->assertStringStartsWith('s2.', $s2Token);
+        $this->assertSame($arr, Crypto::open($s2Token));
         $this->assertSame($arr, Crypto::open($arrToken));
+        $this->assertSame($arr, Crypto::open($legacyArrToken));
+
+        // 非法 AEAD 算法拦截
+        try {
+            Crypto::setAead('invalid-aead');
+            $this->fail('非法 AEAD 算法应抛出 InvalidArgumentException');
+        } catch (InvalidArgumentException $e) {
+            $this->assertNotEmpty($e->getMessage());
+        }
 
         // 跨类 AAD 隔离：Jwt 无法直接打开 Crypto::seal 的令牌
         $this->assertFalse(Jwt::open($arrToken));

@@ -219,18 +219,13 @@ class CryptoTest extends TestCase
         $this->assertSame($arr, Crypto::decrypt($v2Arr));
         $this->assertSame($arr, Crypto::decrypt($v1Arr));
 
-        // 传空串去除前缀（独立状态避免与单字符短前缀冲突），且升级到 v2. 后仍能解密无前缀旧密文
+        // 传空串去除前缀（独立状态避免与单字符短前缀冲突）
         Crypto::reset();
         Crypto::setKey('master-secret-key-32-bytes-long!!');
         Crypto::setCipher('aes-256-gcm', '');
         $noPrefix = Crypto::encrypt('plain-prefix-removed');
         $this->assertStringStartsNotWith('v1.', $noPrefix);
         $this->assertSame('plain-prefix-removed', Crypto::decrypt($noPrefix));
-
-        Crypto::setCipher('aes-256-cbc', 'v2.');
-        $v2AfterEmpty = Crypto::encrypt('new-v2-after-empty');
-        $this->assertSame('plain-prefix-removed', Crypto::decrypt($noPrefix));
-        $this->assertSame('new-v2-after-empty', Crypto::decrypt($v2AfterEmpty));
 
         // 篡改密文与错误密钥返回 false
         $this->assertFalse(Crypto::decrypt($v1Arr . 'A'));

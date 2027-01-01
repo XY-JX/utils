@@ -1,0 +1,47 @@
+# Changelog
+
+本项目所有重要变更均记录于此文件。
+
+## [1.0.0] - 2026-12-26
+
+面向“专业、简单、易懂、方便”目标的彻底清库重构（从 `0.8.14` 跨入 `1.0.0`，零第三方包依赖，无冗余兼容层）。
+
+### Added
+
+- 新增加解密基类 `Crypto`（`src/Crypto.php`）：封装统一密钥管理（子类独立静态覆盖，自动回退全局密钥或 `APP_KEY`）、可配置版本前缀对称加解密（默认 `v1.` / `aes-256-gcm`，支持 `setCipher()` 平滑升级算法且向后解密旧版本密文）及 Sodium AEAD 认证加解密（`seal()` / `open()`）。
+- 新增独立加解密与工具类：`Encryption`、`Jwt`（继承 `Crypto` 复用密钥管理与 AEAD）；`Rsa`（RSA + AES-256-GCM 混合信封加解密与密钥对生成）、`Sign`（基于原生 `ext-sodium` 的 Ed25519 数字签名与验签）、`WXBizDataCrypt`（微信小程序加密数据解密）保持独立静态类，职责清晰不暴露无关方法。
+- 保留 `src/bin/` 仅存放内部公用组件：`Png`（供 `Captcha` 与 `QRcode` 共用的纯 PHP 无 GD PNG 编码器）与 `Core`（供 `Jwt` 与 `helpers.php` 共用的全局 ID 与 2~62 进制高精度转换）。
+- `Excel` 新增独立实例链式构建 `Excel::create()->header()->content()->save()` 及二进制导出 `toString()`，`content()` 支持 `Generator`，无共享静态状态。
+- `Crypto` / `Rsa` / `Sign` 新增 `reset()` 方法便于常驻内存框架清理静态状态；`Crypto::getKey()` 在环境变量 `APP_KEY` 为空时自动兼容 Laravel `config:cache` 下的 `config('app.key')`。
+- `Captcha` 精简配置项：`create()` 仅保留 `secretKey`、`expire`、`length`、`math`、`dataUri` 5 项并新增 `dataUri => false` 纯 Base64 输出；`check()` 仅保留 `secretKey`、`onVerified` 2 项，有效期直接以生成时签入令牌的 `expireAt` 为准。
+- `src/helpers.php` 新增自动数据类型编解码 `encode_data()` / `decode_data()` 与纯 Base64 二维码函数 `generate_qrcode()` / `generate_base64_qrcode()`，全部带 `function_exists()` 防护；同步简化 `generate_key()`、`location_range()`、`recursion()`、`luck_draw()` 签名与实现。
+- 新增完整 PHPUnit 测试套件（含独立 ISO/IEC 18004 解码器与 GF(256) RS 伴随式校验器、RFC 6238 官方向量、Ed25519 与加解密升级隔离测试）。
+
+### Changed
+
+- 精简 `composer.json`：仅声明 `php >= 7.3.0`、`ext-openssl`、`ext-sodium`、`suggest: phpoffice/phpspreadsheet` 及 PSR-4 / `files` 自动加载，移除第三方依赖与冗余配置。
+- 统一代码规范：所有 PHP 源码采用 LF 换行与统一文件头注释，移除冗余防御代码与 `set($name, $val)` / `get($name)` 字符串魔法方法。
+- `Openssl` 重命名为 `Rsa`，消除与 `Encryption` 的命名混淆。
+- `Jwt` 保持 Sodium AEAD（`XChaCha20-Poly1305-IETF`）加密方案不变，移除 `set()`/`get()` 魔法方法，改用 `Jwt::setKey()` / `Crypto::setKey()` 或调用时直接传入密钥/配置数组。
+- `QRcode` 升级为公开类 `xy_jx\Utils\QRcode`，严格改为纯内存 Base64 输出（`base64()` / `dataUri()`），绝不写入服务器文件、绝不调用 `header()` 或 `echo`。
+- `WXBizDataCrypt` 精简为独立静态 `decrypt(string $appid, string $sessionKey, string $encryptedData, string $iv): array` 方法：成功返回用户数组，失败抛出带标准错误码（`-41001` / `-41002` / `-41003`）的 `RuntimeException`。
+- `Excel` 移除旧 `setHeader()` / `addRows()` 与静态共享状态，改为实例链式构建 `header()` / `content()` / `save()` + 一行 `export()` + `getFileData()`，`content()` 支持 `Generator`，`save()` 在 CLI 模式自动跳过 HTTP 响应头、自动释放内存并输出标准 UTF-8 文件名响应头。
+- `GoogleAuthenticator` 移除共享静态可变状态 `$codeLength` / `setCodeLength()` 与第三方外链 `getQRCodeGoogleUrl()`，改为内置随机密钥生成并配合本地 `QRcode::dataUri()` 离线出码。
+- 移除 `MurmurHash` 中孤立的 `declare(strict_types=1);`，统一全库编码风格。
+
+### Fixed
+
+- 修复 `Crypto::getKey()` 在 `$_ENV['APP_KEY']` 为空字符串时未能继续回退至 `$_SERVER['APP_KEY']` / `getenv('APP_KEY')` 的问题。
+- 修复 `Encryption::setCipher()` 会意外污染 `Crypto` 基类算法配置的问题，实现类间完全隔离。
+- 修复 `WXBizDataCrypt::decrypt()` 继承 `Crypto::decrypt()` 时的参数签名兼容性问题。
+- 修复 `Excel` 索引表头配合索引数据行时的取值问题，并在 `getFileData()` 中通过 `finally` 确保工作表内存释放。
+- 修复 `Rmb::rmbCapital()` 中间零进位、四舍五入进位至整数与超大数精度问题。
+- 修复 `array_to_xml()` / `xml_to_array()` 标签名清洗、`]]>` 转义与 `LIBXML_NONET` 防 XXE 防护。
+
+### Removed
+
+- 删除旧公开类 `Openssl`、`Str`、`Arr`、`Geo`、`Convert`（能力已分别归并至 `Rsa`、`src/helpers.php` 与 `src/bin/Core.php`）。
+- 删除旧内部文件 `src/bin/Cipher.php`、`src/bin/Str.php`、`src/bin/Xml.php`、`src/bin/QRcode.php` 及旧安装脚本 `src/Install.php`、`src/bin/Install.php`。
+- 删除误提交的私钥/公钥证书文件（`cert/`）、外部字体文件（`Font/`）与硬编码默认密钥。
+- 移除 `QRcode` 的文件落盘及 `echo`/HTTP Header 输出接口。
+- 移除 `Jwt::set()` / `Jwt::get()` 字符串魔法方法与 `Crypto::DOMAIN_*` 作用域常量迷宫。

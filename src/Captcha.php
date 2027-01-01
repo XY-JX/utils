@@ -1,394 +1,218 @@
 <?php
 // +----------------------------------------------------------------------
-// | DATE: 2022/10/12 13:45
-// +----------------------------------------------------------------------
 // | Author: xy <zhangschooi@qq.com>
 // +----------------------------------------------------------------------
-// | Notes:  构建新的 captcha 图像，如果传递了指针参数，则使用该参数生成相同的图像
+// | Notes:  纯 PHP 无 GD 验证码生成与校验类
 // +----------------------------------------------------------------------
 namespace xy_jx\Utils;
 
+use InvalidArgumentException;
+use xy_jx\Utils\bin\Png;
+
+/**
+ * 纯 PHP 无 GD 验证码类
+ *
+ * 支持一行静态调用，无 GD、无外部字体依赖，Sodium AEAD 无状态校验并支持防重放回调。
+ */
 class Captcha
 {
-    // 验证码图片实例
-    private $im = null;
+    private const CODE_SET = '2345678abcdefhijkmnpqrstuvwxyzABCDEFGHJKLMNPQRTUVWXY';
 
-    // 验证码字体颜色
-    private $color = null;
-
-    // 验证码字符集合
-    protected $codeSet = '2345678abcdefhijkmnpqrstuvwxyzABCDEFGHJKLMNPQRTUVWXY';
-
-    // 验证码字体大小 (px)
-    protected $fontSize = 25;
-
-    // 是否画混淆曲线
-    protected $useCurve = true;
-
-    // 是否添加杂点
-    protected $useNoise = true;
-
-    // 验证码图片高度
-    protected $imageH = 0;
-
-    // 验证码图片宽度
-    protected $imageW = 0;
-
-    // 验证码位数
-    protected $length = 4;
-
-    // 验证码字体，不设置随机获取
-    protected $fontttf = '';
-
-    // 背景颜色
-    protected $bg = [180, 255];
-
-    // 算术验证码
-    protected $math = false;
-
-    // 加密等级
-    protected $encryptionLevel = 5;
-
-    // 背景图片
-    protected $backgroundImages = [];
+    private function __construct()
+    {
+    }
 
     /**
-     * 架构方法 设置参数
-     * 可修改 protected 参数
+     * 生成验证码图片、明文与 AEAD 签名密钥
      *
-     * @param array $config ['length'=>5]
+     * @param array<string, mixed> $config 可配置项：secretKey, expire, length, math, dataUri
+     * @return array{key: string, code: string, img: string}
      */
-    public function __construct(array $config = [])
+    public static function create(array $config = []): array
     {
-        foreach ($config as $key => $val) {
-            if (property_exists($this, $key)) {
-                $this->{$key} = $val;
+        $secretKey = (string)($config['secretKey'] ?? '');
+        $expire = (int)($config['expire'] ?? 300);
+        $length = max(1, (int)($config['length'] ?? 4));
+
+        if (!empty($config['math'])) {
+            $a = random_int(1, 30);
+            $b = random_int(1, 30);
+            if ($a < $b) {
+                [$a, $b] = [$b, $a];
             }
-        }
-    }
-
-    /**
-     * 设置参数
-     *
-     * @param string $name
-     * @param mixed $val
-     *
-     * @return Captcha
-     */
-    public function set(string $name, $val): Captcha
-    {
-        if (property_exists($this, $name)) {
-            $this->{$name} = $val;
-        }
-
-        return $this;
-    }
-
-    /**
-     * 获取配置参数
-     *
-     * @param string $name
-     *
-     * @return mixed
-     */
-    public function get(string $name)
-    {
-        if (property_exists($this, $name)) {
-            return $this->{$name};
-        }
-
-        return '';
-    }
-
-    /**
-     * 创建验证码
-     *
-     * @param string $code 默认值
-     *
-     * @return array
-     */
-    public function create(string $code = ''): array
-    {
-        $generator = $this->generate($code);
-
-        // 图片宽 (px)
-        $this->imageW || $this->imageW = (int)($this->length * $this->fontSize * 1.5 + $this->length * $this->fontSize / 2);
-        // 图片高 (px)
-        $this->imageH || $this->imageH = (int)($this->fontSize * 2.5);
-        // 建立一幅 $this->imageW x $this->imageH 的图像
-        $this->im = imagecreate($this->imageW, $this->imageH);
-
-        // 设置背景
-        if ($this->backgroundImages) {
-            $this->background();
+            if (random_int(0, 1) === 1) {
+                $display = "{$a} + {$b} = ?";
+                $code = (string)($a + $b);
+            } else {
+                $display = "{$a} - {$b} = ?";
+                $code = (string)($a - $b);
+            }
         } else {
-            imagecolorallocate(
-                $this->im,
-                mt_rand($this->bg[0], $this->bg[1]),
-                mt_rand($this->bg[0], $this->bg[1]),
-                mt_rand($this->bg[0], $this->bg[1])
-            );
+            $display = self::randomChars($length);
+            $code = strtolower($display);
         }
 
-        // 验证码字体随机颜色
-        $this->color = imagecolorallocate(
-            $this->im,
-            mt_rand(1, 150),
-            mt_rand(1, 150),
-            mt_rand(1, 150)
-        );
-
-        // 验证码使用随机字体
-        $fontMax = $this->math ? 5 : 6;
-        $fontttf = $this->fontttf ?: $this->getFontPath(dirname(__DIR__) . '/Font/' . mt_rand(1, $fontMax) . '.ttf');
-
-        if ($this->useNoise) {
-            // 绘杂点
-            $this->writeNoise();
-        }
-        if ($this->useCurve) {
-            // 绘干扰线
-            $this->writeCurve();
-        }
-
-        // 绘验证码
-        $text = str_split($generator['value']); // 验证码
-
-        foreach ($text as $index => $char) {
-            $x = (int)($this->fontSize * ($index + 1) * ($this->math ? 1 : 1.5));
-            $y = $this->fontSize + mt_rand(10, 20);
-            $angle = $this->math ? 0 : mt_rand(-40, 40);
-            imagettftext($this->im, $this->fontSize, $angle, $x, $y, $this->color, $fontttf, $char);
-        }
-
-        ob_start();
-        // 输出图像
-        imagepng($this->im);
-        $content = ob_get_clean();
-        if (PHP_VERSION_ID < 80000) {
-            @imagedestroy($this->im);
-        }
-        return [
-            'key' => $generator['key'],
-            'code' => $generator['code'],
-            'img' => 'data:image/png;base64,' . base64_encode($content),
-        ];
-    }
-
-    /**
-     * 验证验证码是否正确
-     *
-     * @param string $code 用户验证码
-     * @param string $key 密钥
-     *
-     * @return bool 用户验证码是否正确
-     */
-    public function check(string $code, string $key): bool
-    {
-        $code = mb_strtolower($code, 'UTF-8');
-
-        return password_verify($code, $key);
-    }
-
-    /**
-     * 生成验证码
-     *
-     * @param string $value
-     *
-     * @return array
-     */
-    protected function generate(string $value = ''): array
-    {
-        if ($value) {
-            $code = mb_strtolower($value, 'UTF-8');
-        } elseif ($this->math) {
-            [$value, $code] = $this->mathOperation();
-        } else {
-            $value = rand_string($this->length, $this->codeSet);
-            $code = mb_strtolower($value, 'UTF-8');
-        }
+        $expireAt = $expire > 0 ? time() + $expire : 0;
+        $tokenKey = Crypto::seal(['t' => 'captcha', 'c' => $code, 'e' => $expireAt], $secretKey);
+        $b64 = base64_encode(self::render($display));
 
         return [
-            'value' => $value,
-            'key' => password_hash($code, PASSWORD_BCRYPT, ['cost' => $this->encryptionLevel]),
+            'key'  => $tokenKey,
             'code' => $code,
+            'img'  => (bool)($config['dataUri'] ?? true) ? 'data:image/png;base64,' . $b64 : $b64,
         ];
     }
 
     /**
-     * 数学运算
+     * 校验用户输入的验证码与签名密钥
      *
-     * @return array [算式，答案]
+     * @param string $code 用户输入验证码
+     * @param string $key 签名密钥
+     * @param array<string, mixed> $config 可配置项：secretKey, onVerified
+     * @return bool
      */
-    protected function mathOperation(): array
+    public static function check(string $code, string $key, array $config = []): bool
     {
-        $this->length = 5;
-        $x = mt_rand(0, 99);
-        $y = mt_rand(0, 99);
-
-        switch (mt_rand(1, 2)) {
-            case 1:
-                $value = "{$x} + {$y} = ";
-                $code = $x + $y;
-                break;
-            case 2:
-                $value = ($x + $y) . " - {$y} = ";
-                $code = $x;
-                break;
+        $code = strtolower(trim($code));
+        if ($code === '' || $key === '') {
+            return false;
         }
 
-        return [(string)$value, (string)$code];
+        $onVerified = $config['onVerified'] ?? null;
+        if ($onVerified !== null && !is_callable($onVerified)) {
+            throw new InvalidArgumentException('onVerified 回调必须为可调用对象或 null。');
+        }
+
+        $data = Crypto::open($key, (string)($config['secretKey'] ?? ''));
+        if (!is_array($data) || ($data['t'] ?? '') !== 'captcha') {
+            return false;
+        }
+        if ($data['e'] > 0 && time() > $data['e']) {
+            return false;
+        }
+        if (!hash_equals((string)$data['c'], $code)) {
+            return false;
+        }
+
+        return $onVerified === null || call_user_func($onVerified, $key, $code) !== false;
     }
 
-    /**
-     * 画一条由两条连在一起构成的随机正弦函数曲线作干扰线 (你可以改成更帅的曲线函数)
-     *
-     *      高中的数学公式咋都忘了涅，写出来
-     *        正弦型函数解析式：y=Asin(ωx+φ)+b
-     *      各常数值对函数图像的影响：
-     *        A：决定峰值（即纵向拉伸压缩的倍数）
-     *        b：表示波形在 Y 轴的位置关系或纵向移动距离（上加下减）
-     *        φ：决定波形与 X 轴位置关系或横向移动距离（左加右减）
-     *        ω：决定周期（最小正周期 T=2π/∣ω∣）
-     *
-     */
-    protected function writeCurve(): void
+    /** 生成指定长度的加密安全随机验证码字符 */
+    private static function randomChars(int $length): string
     {
-        $px = $py = 0;
+        $max = strlen(self::CODE_SET) - 1;
+        $out = '';
+        for ($i = 0; $i < $length; $i++) {
+            $out .= self::CODE_SET[random_int(0, $max)];
+        }
+        return $out;
+    }
 
-        // 曲线前部分
-        $A = mt_rand(1, (int)($this->imageH / 2)); // 振幅
-        $b = mt_rand(-(int)($this->imageH / 4), (int)($this->imageH / 4)); // Y 轴方向偏移量
-        $f = mt_rand(-(int)($this->imageH / 4), (int)($this->imageH / 4)); // X 轴方向偏移量
-        $T = mt_rand($this->imageH, $this->imageW * 2); // 周期
-        $w = (2 * M_PI) / $T;
+    /** 渲染验证码 RGB 画布并编码为 PNG 二进制串 */
+    private static function render(string $text): string
+    {
+        $chars = str_split($text);
+        $cell = max(2, (int)round((count($chars) > 6 ? 21 : 25) / 7));
+        $charW = 5 * $cell;
+        $charH = 7 * $cell;
+        $stepX = $charW + $cell * 2;
 
-        $px1 = 0; // 曲线横坐标起始位置
-        $px2 = mt_rand((int)($this->imageW / 2), (int)($this->imageW * 0.8)); // 曲线横坐标结束位置
+        $v = random_int(180, 255);
+        $bg = [$v, $v, $v];
+        $fg = [random_int(18, 95), random_int(24, 105), random_int(42, 130)];
 
-        for ($px = $px1; $px <= $px2; $px++) {
-            if ($w != 0) {
-                $py = (int)($A * sin($w * $px + $f) + $b + $this->imageH / 2); // y = Asin(ωx+φ) + b
-                $i = (int)($this->fontSize / 5);
-                while ($i > 0) {
-                    // 这里 (while) 循环画像素点比 imagettftext 和 imagestring 用字体大小一次画出（不用这 while 循环）性能要好很多
-                    imagesetpixel($this->im, $px + $i, $py + $i, $this->color);
-                    $i--;
+        $w = max(96, count($chars) * $stepX + $cell * 4);
+        $h = max(36, $charH + $cell * 5);
+        $canvas = array_fill(0, $h, array_fill(0, $w, $bg));
+
+        $dots = max(16, (int)(($w * $h) / 260));
+        for ($i = 0; $i < $dots; $i++) {
+            $canvas[random_int(0, $h - 1)][random_int(0, $w - 1)] = [random_int(175, 228), random_int(175, 228), random_int(175, 228)];
+        }
+
+        $curve = [(int)round($bg[0] + ($fg[0] - $bg[0]) * 0.28), (int)round($bg[1] + ($fg[1] - $bg[1]) * 0.28), (int)round($bg[2] + ($fg[2] - $bg[2]) * 0.28)];
+        $amp = max(2, (int)($h * 0.14));
+        $freq = random_int(16, 28) / 100.0;
+        $phase = random_int(0, 314) / 100.0;
+        for ($x = 0; $x < $w; $x++) {
+            $cy = (int)round($h * 0.5 + $amp * sin($x * $freq + $phase));
+            if ($cy >= 0 && $cy < $h) {
+                $canvas[$cy][$x] = $curve;
+            }
+        }
+
+        $totalW = count($chars) * $stepX - $cell * 2;
+        $startX = max(2, (int)(($w - $totalW) / 2));
+        $baseY = max(2, (int)(($h - $charH) / 2));
+        $glyphs = self::glyphs();
+
+        foreach ($chars as $idx => $ch) {
+            $rows = $glyphs[$ch] ?? $glyphs['?'];
+            $ox = $startX + $idx * $stepX;
+            $oy = $baseY + random_int(-$cell, $cell);
+            for ($r = 0; $r < 7; $r++) {
+                $bits = $rows[$r];
+                for ($c = 0; $c < 5; $c++) {
+                    if (!($bits & (1 << (4 - $c)))) {
+                        continue;
+                    }
+                    $px = $ox + $c * $cell;
+                    $py = $oy + $r * $cell;
+                    for ($dy = 0; $dy < $cell; $dy++) {
+                        for ($dx = 0; $dx < $cell; $dx++) {
+                            $canvas[$py + $dy][$px + $dx] = $fg;
+                        }
+                    }
                 }
             }
         }
 
-        // 曲线后部分
-        $A = mt_rand(1, (int)($this->imageH / 2)); // 振幅
-        $f = mt_rand(-(int)($this->imageH / 4), (int)($this->imageH / 4)); // X 轴方向偏移量
-        $T = mt_rand($this->imageH, (int)($this->imageW * 2)); // 周期
-        $w = (2 * M_PI) / $T;
-        $b = $py - $A * sin($w * $px + $f) - $this->imageH / 2;
-        $px1 = $px2;
-        $px2 = $this->imageW;
-
-        for ($px = $px1; $px <= $px2; $px++) {
-            if ($w != 0) {
-                $py = (int)($A * sin($w * $px + $f) + $b + $this->imageH / 2); // y = Asin(ωx+φ) + b
-                $i = (int)($this->fontSize / 5);
-                while ($i > 0) {
-                    imagesetpixel($this->im, $px + $i, $py + $i, $this->color);
-                    $i--;
-                }
+        $raw = '';
+        foreach ($canvas as $row) {
+            $raw .= "\x00";
+            foreach ($row as $rgb) {
+                $raw .= chr($rgb[0]) . chr($rgb[1]) . chr($rgb[2]);
             }
         }
+
+        return Png::fromRgb($w, $h, $raw);
     }
 
-    /**
-     * 画杂点
-     * 往图片上写不同颜色的字母或数字
-     */
-    protected function writeNoise(): void
+    /** @return array<string, int[]> 内置 5x7 位图字形库 */
+    private static function glyphs(): array
     {
-        for ($i = 0; $i < 10; $i++) {
-            // 杂点颜色
-            $noiseColor = imagecolorallocate(
-                $this->im,
-                mt_rand(150, 225),
-                mt_rand(150, 225),
-                mt_rand(150, 225)
-            );
-            for ($j = 0; $j < 5; $j++) {
-                // 绘杂点
-                imagestring(
-                    $this->im,
-                    10,
-                    mt_rand(-5, $this->imageW),
-                    mt_rand(-5, $this->imageH),
-                    rand_string(1),
-                    $noiseColor
-                );
-            }
-        }
-    }
-
-    /**
-     * 绘制背景图片
-     * 注：如果验证码输出图片比较大，将占用比较多的系统资源
-     */
-    protected function background(): void
-    {
-        $gb = $this->backgroundImages[array_rand($this->backgroundImages)];
-
-        list($width, $height) = @getimagesize($gb);
-        // Resample
-        $bgImage = @imagecreatefromjpeg($gb);
-
-        if ($bgImage !== false) {
-            @imagecopyresampled(
-                $this->im,
-                $bgImage,
-                0, 0, 0, 0,
-                $this->imageW,
-                $this->imageH,
-                $width,
-                $height
-            );
-            if (PHP_VERSION_ID < 80000) {
-                @imagedestroy($bgImage);
-            }
-        }
-    }
-
-    /**
-     * 获取字体文件路径
-     *
-     * @param string $font
-     *
-     * @return string
-     */
-    protected function getFontPath(string $font): string
-    {
-        static $fontPathMap = [];
-
-        if (!\class_exists(\Phar::class, false) || !\Phar::running()) {
-            return $font;
+        static $map;
+        if ($map !== null) {
+            return $map;
         }
 
-        $tmpPath = sys_get_temp_dir() ?: '/tmp';
-        if (function_exists('runtime_path')) {
-            $tmpPath = runtime_path('tmp');
-            if (!is_dir($tmpPath)) {
-                mkdir($tmpPath, 0777, true);
-            }
+        $hex = [
+            '0' => '0E11131519110E', '1' => '040C040404040E', '2' => '0E11010204081F', '3' => '0E11010601110E',
+            '4' => '02060A121F0202', '5' => '1F101E0101110E', '6' => '0608101E11110E', '7' => '1F010204080808',
+            '8' => '0E11110E11110E', '9' => '0E11110F01020C',
+            'a' => '00000E011F110F', 'b' => '1010161911111E', 'c' => '00000E1110110E', 'd' => '01010F1111110F',
+            'e' => '00000E111F100E', 'f' => '0609081C080808', 'g' => '00000F11110F010E', 'h' => '10101619111111',
+            'i' => '04000C0404040E', 'j' => '0200060202120C', 'k' => '10101214181412', 'l' => '0C04040404040E',
+            'm' => '00001A15151515', 'n' => '00001619111111', 'o' => '00000E1111110E', 'p' => '00001E11111E1010',
+            'q' => '00000F11110F0101', 'r' => '00001619101010', 's' => '00000F100E011E', 't' => '08081C08080906',
+            'u' => '0000111111110F', 'v' => '00001111110A04', 'w' => '0000111515150A', 'x' => '0000110A040A11',
+            'y' => '00001111110F010E', 'z' => '00001F0204081F',
+            'A' => '0E11111F111111', 'B' => '1E11111E11111E', 'C' => '0E11101010110E', 'D' => '1E11111111111E',
+            'E' => '1F10101E10101F', 'F' => '1F10101E101010', 'G' => '0E11101711110F', 'H' => '1111111F111111',
+            'I' => '0E04040404040E', 'J' => '0702020212120C', 'K' => '11121418141211', 'L' => '1010101010101F',
+            'M' => '111B1515111111', 'N' => '11191915131311', 'O' => '0E11111111110E', 'P' => '1E11111E101010',
+            'Q' => '0E11111115120D', 'R' => '1E11111E141211', 'S' => '0F10100E01111E', 'T' => '1F040404040404',
+            'U' => '1111111111110E', 'V' => '11111111110A04', 'W' => '1111111515150A', 'X' => '11110A040A1111',
+            'Y' => '11110A04040404', 'Z' => '1F01020408101F',
+            '+' => '0004041F040400', '-' => '0000001F000000', '=' => '00001F001F0000', '?' => '0E110102040004',
+            '*' => '00150E1F0E1500', '/' => '01010204081010', '.' => '00000000000C0C', ':' => '000C0C000C0C00',
+            '!' => '04040404040004', ' ' => '00000000000000',
+        ];
+
+        $map = [];
+        foreach ($hex as $ch => $h) {
+            $map[$ch] = array_map('hexdec', str_split($h, 2));
         }
-
-        $filePath = "$tmpPath/" . basename($font);
-        clearstatcache();
-
-        if (!isset($fontPathMap[$font]) || !is_file($filePath)) {
-            $content = file_get_contents($font);
-            if ($content !== false) {
-                file_put_contents($filePath, $content);
-                $fontPathMap[$font] = $filePath;
-            }
-        }
-
-        return $fontPathMap[$font] ?? $font;
+        return $map;
     }
 }

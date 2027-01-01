@@ -1,29 +1,28 @@
 {
   "name": "xy_jx/utils",
-  "description": "utils🛠一个工具箱",
-  "require": {
-    "php": ">=7.3.0",
-    "ext-openssl": "*"
-  },
+  "description": "xy_jx/utils 通用 PHP 工具类库",
+  "type": "library",
   "license": "MIT",
-  "autoload": {
-    "psr-4": {
-      "xy_jx\\Utils\\": "src"
-    },
-    "files": [
-      "src/helpers.php"
-    ]
-  },
   "authors": [
     {
       "name": "xy_jx",
       "email": "zhangschooi@qq.com"
     }
   ],
-  "minimum-stability": "dev",
-  "scripts": {
-    "post-package-install": [
-      "xy_jx\\Utils\\Install::install"
+  "require": {
+    "php": ">=7.3.0",
+    "ext-openssl": "*",
+    "ext-sodium": "*"
+  },
+  "suggest": {
+    "phpoffice/phpspreadsheet": "可选，用于 Excel 导入导出"
+  },
+  "autoload": {
+    "psr-4": {
+      "xy_jx\\Utils\\": "src"
+    },
+    "files": [
+      "src/helpers.php"
     ]
   }
 }

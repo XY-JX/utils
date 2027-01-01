@@ -1,242 +1,124 @@
 <?php
 // +----------------------------------------------------------------------
-// | DATE: 2023/09/22 13:45
-// +----------------------------------------------------------------------
 // | Author: xy <zhangschooi@qq.com>
 // +----------------------------------------------------------------------
-// | Notes:  JWT
+// | Notes:  加密令牌签发与校验类（继承自 Crypto，Sodium AEAD 加密不变）
 // +----------------------------------------------------------------------
 namespace xy_jx\Utils;
 
-class Jwt
+use xy_jx\Utils\bin\Core;
+
+/**
+ * 加密令牌签发与校验类
+ *
+ * 基于 Crypto 基类与 Sodium AEAD (XChaCha20-Poly1305-IETF) 签发并校验加密不透明令牌（非 RFC 7519 明文 JWS）。
+ * 持有独立密钥（未设置时回退全局默认密钥），调用时可传入密钥字符串或配置数组 ['key','iss','aud','type','expires']。
+ */
+class Jwt extends Crypto
 {
-    /**
-     * 签发者
-     *
-     * @var string
-     */
-    protected static $iss = 'xy-jx';
-    /**
-     * 接收者
-     *
-     * @var string
-     */
-    protected static $aud = 'xy-jx';
-    /**
-     * 签发类型
-     *
-     * @var string
-     */
-    protected static $type = 'Bearer';
-    /**
-     * token过期时间
-     * @var int
-     */
-    protected static $expires = 86400 * 7;
-    /**
-     * 额外密钥必须16位字符(请自己设置并防止泄漏)
-     *
-     * @var string
-     */
-    protected static $iv = '';//请保证16位
-    /**
-     * 加密key
-     * @var string
-     */
+    /** @var string 独立 JWT 密钥（为空时回退全局默认密钥） */
     protected static $key = '';
 
-    public function __construct(array $config = [])
-    {
-        foreach ($config as $key => $val) {
-            if (property_exists($this, $key)) {
-                self::${$key} = $val;
-            }
-        }
-    }
+    private const DEFAULTS = ['key' => '', 'iss' => 'xy-jx', 'aud' => 'xy-jx', 'type' => 'Bearer', 'expires' => 604800];
 
     /**
-     * 设置参数
+     * 签发加密令牌，返回 ['type', 'iat', 'exp', 'uuid', 'token']
      *
-     * @param $name
-     * @param $val
-     *
-     * @return bool
+     * @param array<string, mixed> $user 用户载荷
+     * @param array<string, mixed> $auth 权限载荷
+     * @param int $expire 有效期秒数（0 使用默认有效期 7 天）
+     * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
+     * @return array<string, mixed>
      */
-    public static function set($name, $val): bool
+    public static function getToken(array $user, array $auth = [], int $expire = 0, $config = null): array
     {
-        if (property_exists(self::class, $name)) {
-            self::${$name} = $val;
-
-            return true;
-        }
-
-        return false;
-    }
-
-    /**
-     * 获取配置参数
-     *
-     * @param $name
-     *
-     * @return string
-     */
-    public static function get($name): ?string
-    {
-        if (property_exists(self::class, $name)) {
-            return self::${$name};
-        }
-
-        return null;
-    }
-
-    /**
-     * 获取token
-     *
-     * @param array $user
-     * @param array $auth
-     * @param int $expire
-     *
-     * @return array|bool
-     */
-    public static function getToken(array $user, array $auth = [], int $expire = 0)
-    {
+        $cfg = self::parseConfig($config);
         $time = time();
-        $sigData = [
-            'iss' => self::$iss,//签发者
-            'aud' => self::$aud,//接收者
-            'type' => self::$type,//类型
-            'iat' => $time,//签发时间
-            'exp' => $time + ($expire ?: self::$expires),//过期时间
-            'user' => $user,//需要存储的用户信息
-            'auth' => $auth,//需要存储的额外信息如授权
-            'uuid' => global_id(),
-        ];
+        $exp = $time + ($expire !== 0 ? $expire : $cfg['expires']);
+        $uuid = Core::globalId();
+        $payload = ['iss' => $cfg['iss'], 'aud' => $cfg['aud'], 'type' => $cfg['type'], 'iat' => $time, 'exp' => $exp, 'user' => $user, 'auth' => $auth, 'uuid' => $uuid];
+        $token = self::seal($payload, $cfg['key']);
 
-        self::setConfig();
-        if (!$sigData['token'] = Encryption::encrypt($sigData, self::$iv)) {
-            return false;
-        }
-        unset($sigData['iss'], $sigData['aud'], $sigData['user'], $sigData['auth']);
-
-        return $sigData;
-
+        return ['type' => $cfg['type'], 'iat' => $time, 'exp' => $exp, 'uuid' => $uuid, 'token' => $token];
     }
 
     /**
-     * 获取用户信息
+     * 验证令牌是否有效（校验签名、有效期、iss 与 aud）
      *
-     * @param string $token
-     * @param null $uuid
-     * @param  $auth
-     * @param  $iat
-     * @return array
-     */
-    public static function getUser(string $token, &$uuid = null, &$auth = null, &$iat = null): array
-    {
-        $tokenData = self::checkToken($token);
-        $uuid = $tokenData['uuid'] ?? null;
-        $auth = $tokenData['auth'] ?? [];
-        $iat = $tokenData['iat'] ?? 0;
-
-        return $tokenData['user'] ?? [];
-    }
-
-    /**
-     * 获取uuid
-     *
-     * @param string $token
-     * @return mixed|null
-     */
-    public static function getUUID(string $token)
-    {
-        $tokenData = self::checkToken($token);
-
-        return $tokenData['uuid'] ?? null;
-    }
-
-    /**
-     * 获取type
-     *
-     * @param string $token
-     * @return mixed|null
-     */
-    public static function getType(string $token)
-    {
-        $tokenData = self::checkToken($token);
-
-        return $tokenData['type'] ?? null;
-    }
-
-    /**
-     * 获取到期时间戳
-     *
-     * @param string $token
-     * @return int
-     */
-    public static function getExp(string $token): int
-    {
-        $tokenData = self::checkToken($token);
-
-        return $tokenData['exp'] ?? 0;
-    }
-
-    /**
-     * 获取授权信息
-     *
-     * @param string $token
-     * @return array
-     */
-    public static function getAuth(string $token): array
-    {
-        $tokenData = self::checkToken($token);
-
-        return $tokenData['auth'] ?? [];
-    }
-
-    /**
-     * 获取token数据（token可能已过期）
-     *
-     * @param $token
-     *
-     * @return array
-     */
-    public static function getTokenData($token): array
-    {
-        self::setConfig();
-        return Encryption::decrypt($token, self::$iv);
-    }
-
-    private static function checkToken($token): array
-    {
-        try {
-            if (!$tokenData = self::getTokenData($token)) {
-                throw new \Exception('token错误');
-            }
-            if ($tokenData['exp'] < time()) {
-                throw new \Exception('token已过期');
-            }
-            if ($tokenData['aud'] != self::$aud) {
-                throw new \Exception('接收者错误');
-            }
-
-            return $tokenData;
-        } catch (\Exception $e) {
-            return [];
-        }
-    }
-
-    /**
-     * 设置加密参数setConfig
+     * @param string $token 加密令牌
+     * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
      * @return bool
      */
-    protected static function setConfig(): bool
+    public static function verify(string $token, $config = null): bool
     {
-        //如果设置了key则设置加密
-        if (!empty(self::$key)) {
-            Encryption::set('key', self::$key);
-        }
-
-        return true;
+        return !empty(self::checkToken($token, self::parseConfig($config)));
     }
 
+    /**
+     * 通过有效令牌获取用户信息及可选的 uuid、auth、iat 引用输出
+     *
+     * @param string $token 加密令牌
+     * @param mixed|null &$uuid 令牌唯一 ID
+     * @param mixed|null &$auth 权限数组
+     * @param mixed|null &$iat 签发时间戳
+     * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
+     * @return array<string, mixed>
+     */
+    public static function getUser(string $token, &$uuid = null, &$auth = null, &$iat = null, $config = null): array
+    {
+        $data = self::checkToken($token, self::parseConfig($config));
+        $uuid = $data['uuid'] ?? null;
+        $auth = $data['auth'] ?? [];
+        $iat = $data['iat'] ?? 0;
+
+        return $data['user'] ?? [];
+    }
+
+    /**
+     * 解析令牌原始载荷（不校验过期时间）
+     *
+     * @param string $token 加密令牌
+     * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
+     * @return array<string, mixed>
+     */
+    public static function getTokenData(string $token, $config = null): array
+    {
+        $cfg = self::parseConfig($config);
+        $data = self::open($token, $cfg['key']);
+
+        return is_array($data) ? $data : [];
+    }
+
+    /**
+     * 合并默认配置与局部密钥或配置数组
+     *
+     * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
+     * @return array<string, mixed>
+     */
+    private static function parseConfig($config): array
+    {
+        $cfg = self::DEFAULTS;
+        if (is_string($config)) {
+            $cfg['key'] = $config;
+        } elseif (is_array($config)) {
+            foreach (self::DEFAULTS as $k => $v) {
+                if (isset($config[$k])) {
+                    $cfg[$k] = $k === 'expires' ? (int)$config[$k] : (string)$config[$k];
+                }
+            }
+        }
+        return $cfg;
+    }
+
+    /**
+     * 解密并校验令牌有效期、iss 与 aud
+     *
+     * @param array<string, mixed> $cfg 解析后的配置数组
+     * @return array<string, mixed>
+     */
+    private static function checkToken(string $token, array $cfg): array
+    {
+        $data = self::getTokenData($token, $cfg);
+        return ($data['exp'] ?? 0) >= time() && ($data['aud'] ?? '') === $cfg['aud'] && ($data['iss'] ?? '') === $cfg['iss'] ? $data : [];
+    }
 }

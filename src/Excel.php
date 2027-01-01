@@ -1,181 +1,325 @@
 <?php
 // +----------------------------------------------------------------------
-// | DATE: 2022/2/9 19:43
-// +----------------------------------------------------------------------
 // | Author: xy <zhangschooi@qq.com>
 // +----------------------------------------------------------------------
-// | Notes:  Excel
+// | Notes:  Excel 导入导出工具类（需安装 phpoffice/phpspreadsheet）
 // +----------------------------------------------------------------------
 namespace xy_jx\Utils;
 
+use InvalidArgumentException;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use RuntimeException;
 
 /**
- * Class Excel 出于某些原因请手动安装扩展
- * export 相关需要安装额外扩展  composer require phpoffice/phpspreadsheet
+ * Excel 导入导出工具类（实例链式构建，无共享静态状态，需额外安装 composer require phpoffice/phpspreadsheet）
  */
 class Excel
 {
-    private static $cellKey
-        = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
-            'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AJ', 'AK', 'AL', 'AM', 'AN', 'AO', 'AP', 'AQ', 'AR', 'AS', 'AT', 'AU', 'AV', 'AW', 'AX', 'AY', 'AZ',
-            'BA', 'BB', 'BC', 'BD', 'BE', 'BF', 'BG', 'BH', 'BI', 'BJ', 'BK', 'BL', 'BM', 'BN', 'BO', 'BP', 'BQ', 'BR', 'BS', 'BT', 'BU', 'BV', 'BW', 'BX', 'BY', 'BZ',
-        ];
-    private static $width_row = [];//区间
-    private static $spreadsheet;
-    private static $worksheet;
-    private static $title;
-    private static $Prow = 1;
-    private static $list_key = [];
-    private static $style = [
-        'alignment' => ['horizontal' => 'center', 'vertical' => 'center',],
-        'borders' => [
-            'outline' => ['borderStyle' => 'thin', 'color' => ['argb' => '000000'],],
-        ],
-        'font' => ['name' => '黑体', 'bold' => true, 'size' => 14,],
+    private const STYLE = [
+        'alignment' => ['horizontal' => 'center', 'vertical' => 'center'],
+        'borders'   => ['outline' => ['borderStyle' => 'thin', 'color' => ['argb' => '000000']]],
+        'font'      => ['name' => '黑体', 'bold' => true, 'size' => 14],
     ];
 
-    /**
-     * 初始化
-     *
-     * @throws \Exception
-     */
-    private static function initialize()
+    private const MIME = [
+        'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'xls'  => 'application/vnd.ms-excel',
+        'csv'  => 'text/csv; charset=UTF-8',
+        'ods'  => 'application/vnd.oasis.opendocument.spreadsheet',
+        'html' => 'text/html; charset=UTF-8',
+    ];
+
+    /** @var Spreadsheet|null 表格对象 */
+    private $spreadsheet;
+
+    /** @var \PhpOffice\PhpSpreadsheet\Worksheet\Worksheet|null 活动工作表 */
+    private $worksheet;
+
+    /** @var string 标题 */
+    private $title = '';
+
+    /** @var string 副标题 */
+    private $subtitle = '';
+
+    /** @var int 当前行号 */
+    private $row = 1;
+
+    /** @var array<int, mixed> 表头定义 [key => label] */
+    private $header = [];
+
+    /** @var bool 表头是否为关联数组 */
+    private $assocHeader = false;
+
+    /** 创建独立 Excel 实例 */
+    public static function create(string $title = '', string $subtitle = ''): self
     {
-        if (class_exists('PhpOffice\PhpSpreadsheet\Spreadsheet')) {
-            self::$spreadsheet = new Spreadsheet();
-            self::$worksheet = self:: $spreadsheet->getActiveSheet();
-            self::$worksheet->getDefaultColumnDimension()->setWidth(12);//设置默认宽度
-            //self::$worksheet->getDefaultRowDimension()->setRowHeight(16);//设置默认行高
-        } else {
-            throw new \Exception(
-                'not installed : PhpOffice\PhpSpreadsheet , solution : composer require phpoffice/phpspreadsheet'
-            );
-        }
+        self::assertInstalled();
+        $instance = new self();
+        $instance->title = trim($title);
+        $instance->subtitle = trim($subtitle);
+        $instance->initSheet();
+        return $instance;
     }
 
     /**
-     * 头部
+     * 一行导出 Excel 到浏览器或指定文件
      *
      * @param string $title 标题
-     * @param array $header 栏目 ['id' => '编号', 'name' => '名字', 'time' => '时间']
-     * @param string $subtitle 副标题
+     * @param array<int|string, mixed> $header 表头定义
+     * @param iterable<int, mixed> $list 数据行（支持数组与 Generator）
+     * @param string $writerType 写入器类型（Xlsx/Xls/Csv/Ods/Html）
+     * @param bool $browser 是否浏览器下载
+     * @param string $filename 保存路径（默认 php://output）
+     * @param string $subtitle 可选副标题
+     * @return void
+     */
+    public static function export(string $title, array $header, iterable $list = [], string $writerType = 'Xlsx', bool $browser = true, string $filename = 'php://output', string $subtitle = ''): void
+    {
+        self::create()->header($header, $title, $subtitle)->content($list)->save($writerType, $browser, $filename);
+    }
+
+    /**
+     * 读取 Excel 指定工作表并返回二维数组
      *
-     * @return Excel|string
-     * @throws \Exception
+     * @param string $filePath 文件路径
+     * @param array<int, string> $cols 可选列名映射
+     * @param string $readerType 读取器类型
+     * @param int $start 起始行号
+     * @param int $sheetIndex 工作表索引
+     * @return array<int, array<mixed, mixed>>
      */
-    public static function header(string $title = '标题', array $header = [], string $subtitle = '')
+    public static function getFileData(string $filePath, array $cols = [], string $readerType = 'Xlsx', int $start = 2, int $sheetIndex = 0): array
     {
-        self::initialize();
-        $length = count($header);
-        self::$title = date('Y-m-d') . ' ' . $title;
-        if ($length > 0) {
-            self::$width_row = array_slice(self::$cellKey, 0, $length);
-        } else {
-            return '表格数量字段异常';
+        self::assertInstalled();
+        if (!is_file($filePath)) {
+            throw new InvalidArgumentException("Excel 文件不存在：{$filePath}");
         }
 
-        self::$worksheet->setTitle(self::$title); //设置导出文件名
-        self::$worksheet->getRowDimension(self::$Prow)->setRowHeight(22);//设置第一行行高
-        $titleMerge = reset(self::$width_row) . self::$Prow . ':' . end(self::$width_row) . self::$Prow;
-        self::$worksheet->mergeCells($titleMerge);
-        self::$worksheet->getStyle($titleMerge)->applyFromArray(self::$style);
-        self::$worksheet->setCellValueByColumnAndRow(1, self::$Prow, self::$title);
-        self::$style['font']['size'] = 12;
-
-        if ($subtitle) {   //设置副标题
-            self::$Prow++;
-            $Subtitle = reset(self::$width_row) . self::$Prow . ':' . end(self::$width_row) . self::$Prow;
-            self::$worksheet->mergeCells($Subtitle);
-            self::$worksheet->getStyle($Subtitle)->applyFromArray(self::$style);
-            self::$worksheet->setCellValueByColumnAndRow(1, self::$Prow, $subtitle);
-        }
-        //设置列表标题
-        self::bander($header);
-
-        return new self;
-    }
-
-    /**
-     * 设置导航
-     */
-    private static function bander($data)
-    {
-        self::$Prow++;
-        $index = 0;
-        foreach ($data as $k => $item) {
-            self::$list_key[] = $k;
-            $index++;
-            self:: $worksheet->setCellValueByColumnAndRow($index, self::$Prow, $item);
-        }
-    }
-
-
-    /**
-     * 设置内容二维数组
-     */
-    public function content($list = []): Excel
-    {
-        foreach ($list as $item) {
-            self::$Prow++;
-            foreach (self::$list_key as $k => $v) {
-                self:: $worksheet->setCellValueByColumnAndRow($k + 1, self::$Prow, $item[$v] ?? '');
+        $reader = IOFactory::createReader($readerType);
+        $reader->setReadDataOnly(true);
+        $spreadsheet = $reader->load($filePath);
+        try {
+            $sheet = $spreadsheet->getSheet(max(0, $sheetIndex));
+            $highest = $sheet->getHighestRow();
+            $start = max(1, $start);
+            if ($highest < $start) {
+                return [];
             }
+
+            $result = [];
+            $maxCol = $cols === [] ? Coordinate::columnIndexFromString($sheet->getHighestColumn()) : 0;
+            for ($r = $start; $r <= $highest; $r++) {
+                $row = [];
+                if ($cols !== []) {
+                    foreach ($cols as $i => $name) {
+                        $row[$name] = $sheet->getCell(Coordinate::stringFromColumnIndex($i + 1) . $r)->getValue();
+                    }
+                } else {
+                    for ($c = 1; $c <= $maxCol; $c++) {
+                        $row[] = $sheet->getCell(Coordinate::stringFromColumnIndex($c) . $r)->getValue();
+                    }
+                }
+                $result[] = $row;
+            }
+            return $result;
+        } finally {
+            $spreadsheet->disconnectWorksheets();
+        }
+    }
+
+    /** 释放未保存的表格资源 */
+    public function __destruct()
+    {
+        $this->release();
+    }
+
+    /**
+     * 写入标题与表头定义
+     *
+     * @param array<int|string, mixed> $header 表头定义（如 ['id' => '编号', 'name' => '名称'] 或 ['编号', '名称']）
+     * @param string $title 可选标题（覆盖 create() 传入的标题）
+     * @param string $subtitle 可选副标题（覆盖 create() 传入的副标题）
+     * @return self
+     */
+    public function header(array $header, string $title = '', string $subtitle = ''): self
+    {
+        if ($header === []) {
+            throw new InvalidArgumentException('Excel 表头不能为空。');
+        }
+        $prevTitle = $this->title;
+        $prevSubtitle = $this->subtitle;
+        if ($this->spreadsheet !== null) {
+            $this->release();
+        }
+        $this->initSheet();
+        $this->title = trim($title) ?: $prevTitle;
+        $this->subtitle = trim($subtitle) ?: $prevSubtitle;
+        $this->header = $header;
+        $this->assocHeader = array_keys($header) !== range(0, count($header) - 1);
+
+        $lastCol = Coordinate::stringFromColumnIndex(count($header));
+        $subStyle = self::STYLE;
+        $subStyle['font']['size'] = 12;
+
+        if ($this->title !== '') {
+            $this->worksheet->setTitle(mb_substr($this->title, 0, 31, 'UTF-8'));
+            $this->writeBanner($this->title, $lastCol, self::STYLE);
+            if ($this->subtitle !== '') {
+                $this->row++;
+                $this->writeBanner($this->subtitle, $lastCol, $subStyle);
+            }
+            $this->row++;
+        } elseif ($this->subtitle !== '') {
+            $this->writeBanner($this->subtitle, $lastCol, $subStyle);
+            $this->row++;
         }
 
+        $col = 1;
+        foreach ($this->header as $label) {
+            $this->worksheet->setCellValue(Coordinate::stringFromColumnIndex($col++) . $this->row, (string)$label);
+        }
+        $this->worksheet->getStyle('A' . $this->row . ':' . $lastCol . $this->row)->applyFromArray($subStyle);
         return $this;
     }
 
     /**
-     * 导出
+     * 写入数据行（支持数组与 Generator 惰性迭代）
      *
-     * @param string $writerType 导出类 Xls,Xlsx,Ods,Csv,Html,Tcpdf,Dompdf,Mpdf
-     * @param bool $browser 是否浏览器导出  浏览器|信息流
-     * @param string $filename 保存文件名
-     *
-     * @return void
+     * @param iterable<int, mixed> $list 数据行列表
+     * @return self
      */
-    public function save(string $writerType = 'Xlsx', bool $browser = true, string $filename = 'php://output')
+    public function content(iterable $list): self
     {
-        if ($browser) {
-            header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-            header('Content-Disposition: attachment;filename=' . self:: $title . '.' . strtolower($writerType));
-            header('Cache-Control: max-age=0');
+        if ($this->worksheet === null || $this->header === []) {
+            throw new RuntimeException('请先调用 header() 初始化表头。');
         }
-        $write = IOFactory::createWriter(self::$spreadsheet, $writerType);
-        $write->save($filename);
+
+        $letters = [];
+        foreach (array_keys($this->header) as $i => $_) {
+            $letters[] = Coordinate::stringFromColumnIndex($i + 1);
+        }
+
+        foreach ($list as $item) {
+            $this->row++;
+            $itemArr = is_array($item) ? $item : [];
+            $i = 0;
+            foreach ($this->header as $key => $label) {
+                $val = '';
+                if ($this->assocHeader) {
+                    $val = $itemArr[$key] ?? '';
+                } elseif (array_key_exists((string)$label, $itemArr)) {
+                    $val = $itemArr[(string)$label];
+                } elseif (array_key_exists($i, $itemArr)) {
+                    $val = $itemArr[$i];
+                }
+                $this->worksheet->setCellValue($letters[$i++] . $this->row, $val);
+            }
+        }
+        return $this;
     }
 
     /**
-     * 获取Excel文本数据
+     * 导出表格并自动释放内存
      *
-     * @param string $filePath 文件信息
-     * @param array $cols 设置字段 从A开始 ['id','name','content']
-     * @param string $readerType 解析类 Xlsx,Xls,Xml,Ods,Slk,Gnumeric,Html,Csv
-     * @param int $start 开始行数
-     * @param int $sheetIndex sheet索引页
-     *
-     * @return array|string
+     * @param string $writerType 写入器类型（Xlsx/Xls/Csv/Ods/Html）
+     * @param bool $browser 是否浏览器下载
+     * @param string $filename 保存路径（默认 php://output）
+     * @return void
      */
-    public static function getFileData(string $filePath, array $cols = [], string $readerType = 'Xlsx', int $start = 2, int $sheetIndex = 0)
+    public function save(string $writerType = 'Xlsx', bool $browser = true, string $filename = 'php://output'): void
     {
-        $objReader = IOFactory::createReader($readerType);//设置类型的读取器
-        $objReader->setReadDataOnly(true);
-        $spreadsheet = $objReader->load($filePath); //载入excel表格
-//      $sheetCount =  $spreadsheet->getSheetCount(); //获取sheet索引 总数
-        $worksheet = $spreadsheet->getSheet($sheetIndex);
-        $highestRow = $worksheet->getHighestRow(); // 总行数
-        if ($highestRow - $start < 0) {
-            return 'Excel文件中无有效数据';
-        }
-        $data = [];
-        for ($row = $start; $row <= $highestRow; $row++) {
-            foreach ($cols as $key => $val) {
-                $data[$row][$val] = $worksheet->getCellByColumnAndRow($key + 1, $row)->getValue();
+        $this->assertReady();
+        $ext = strtolower($writerType);
+        if ($browser && PHP_SAPI !== 'cli' && !headers_sent()) {
+            $downloadName = $this->title !== '' ? $this->title : 'excel';
+            if (substr($downloadName, -strlen($ext) - 1) !== '.' . $ext) {
+                $downloadName .= '.' . $ext;
             }
+            header('Content-Type: ' . (self::MIME[$ext] ?? 'application/octet-stream'));
+            header('Content-Disposition: attachment; filename="' . rawurlencode($downloadName) . '"; filename*=UTF-8\'\'' . rawurlencode($downloadName));
+            header('Cache-Control: max-age=0');
         }
 
-        return array_values($data);
+        try {
+            IOFactory::createWriter($this->spreadsheet, $writerType)->save($filename);
+        } finally {
+            $this->release();
+        }
+    }
+
+    /**
+     * 导出表格为二进制字符串并自动释放内存（不发 HTTP 头、不写文件，适用于 Laravel / ThinkPHP 响应下载与 OSS 上传）
+     *
+     * @param string $writerType 写入器类型（Xlsx/Xls/Csv/Ods/Html）
+     * @return string
+     */
+    public function toString(string $writerType = 'Xlsx'): string
+    {
+        $this->assertReady();
+        ob_start();
+        try {
+            IOFactory::createWriter($this->spreadsheet, $writerType)->save('php://output');
+            return (string)ob_get_clean();
+        } catch (\Throwable $e) {
+            ob_end_clean();
+            throw $e;
+        } finally {
+            $this->release();
+        }
+    }
+
+    /** 初始化表格与默认列宽 */
+    private function initSheet(): void
+    {
+        $this->spreadsheet = new Spreadsheet();
+        $this->worksheet = $this->spreadsheet->getActiveSheet();
+        $this->worksheet->getDefaultColumnDimension()->setWidth(12);
+    }
+
+    /** 确认已初始化表头 */
+    private function assertReady(): void
+    {
+        if ($this->spreadsheet === null || $this->header === []) {
+            throw new RuntimeException('请先调用 header() 初始化表头。');
+        }
+    }
+
+    /**
+     * 写入合并标题行
+     *
+     * @param string $text 标题文本
+     * @param string $lastCol 最末列字母
+     * @param array<string, mixed> $style 样式数组
+     * @return void
+     */
+    private function writeBanner(string $text, string $lastCol, array $style): void
+    {
+        $range = 'A' . $this->row . ':' . $lastCol . $this->row;
+        $this->worksheet->mergeCells($range);
+        $this->worksheet->getStyle($range)->applyFromArray($style);
+        $this->worksheet->setCellValue('A' . $this->row, $text);
+    }
+
+    /** 释放资源 */
+    private function release(): void
+    {
+        if ($this->spreadsheet !== null) {
+            $this->spreadsheet->disconnectWorksheets();
+        }
+        $this->spreadsheet = $this->worksheet = null;
+        $this->title = $this->subtitle = '';
+        $this->row = 1;
+        $this->header = [];
+        $this->assocHeader = false;
+    }
+
+    /** 检查 PhpSpreadsheet 是否已安装 */
+    private static function assertInstalled(): void
+    {
+        if (!class_exists(Spreadsheet::class)) {
+            throw new RuntimeException('未安装 PhpOffice\PhpSpreadsheet，请执行：composer require phpoffice/phpspreadsheet');
+        }
     }
 }

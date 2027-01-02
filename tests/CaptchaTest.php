@@ -10,7 +10,6 @@ namespace xy_jx\Utils\Tests;
 
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 use xy_jx\Utils\Captcha;
 use xy_jx\Utils\Crypto;
 
@@ -19,18 +18,18 @@ use xy_jx\Utils\Crypto;
  */
 class CaptchaTest extends TestCase
 {
-    /** 初始化默认全局密钥 */
+    /** 初始化独立密钥 */
     protected function setUp(): void
     {
         Crypto::reset();
-        Captcha::setKey('');
-        Crypto::setKey('captcha-unit-test-key-1234567890');
+        Captcha::reset();
+        Captcha::setKey('captcha-unit-test-key-32-bytes!!');
     }
 
-    /** 清理全局密钥 */
+    /** 清理静态密钥 */
     protected function tearDown(): void
     {
-        Captcha::setKey('');
+        Captcha::reset();
         Crypto::reset();
     }
 
@@ -95,70 +94,55 @@ class CaptchaTest extends TestCase
         $this->assertTrue(Captcha::check($raw['code'], $raw['key'], $rawCfg));
     }
 
-    /** 测试独立 Captcha::setKey、局部 secretKey、防跨类伪造、缺密钥报错与旧版 bcrypt 迁移异常 */
-    public function testIndependentKeyDomainSeparationAndLegacyBcrypt(): void
+    /** 测试独立密钥隔离（不回退 Crypto、不读 APP_KEY）、局部 secretKey 与防跨类伪造 */
+    public function testIndependentKeyDomainSeparationAndErrors(): void
     {
-        // 独立 Captcha::setKey 优先级高于 Crypto::setKey，且不影响 Crypto
-        $this->assertTrue(Crypto::isConfigured());
-        Captcha::setKey('captcha-only-secret-key-12345');
-        $this->assertSame('captcha-unit-test-key-1234567890', Crypto::getKey());
+        // 独立 Captcha::setKey 与 Crypto 完全隔离
+        Crypto::setKey('crypto-only-secret-key-32bytes!!');
+        Captcha::setKey(str_pad('captcha-only-key', 32, '!'));
+        $this->assertSame('crypto-only-secret-key-32bytes!!', Crypto::getKey());
 
         $resOwn = Captcha::create(['code' => '2468']);
         $this->assertTrue(Captcha::check('2468', $resOwn['key']));
-        $this->assertFalse(Captcha::check('2468', $resOwn['key'], ['secretKey' => 'other-captcha-secret-key-5678']));
+        $this->assertFalse(Captcha::check('2468', $resOwn['key'], ['secretKey' => str_pad('other-captcha-key', 32, '!')]));
 
-        try {
-            Captcha::setKey('short');
-            $this->fail('过短 Captcha 密钥应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertNotEmpty($e->getMessage());
-        }
-
-        try {
-            Captcha::create(['secretKey' => 'short']);
-            $this->fail('过短局部 secretKey 应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertNotEmpty($e->getMessage());
-        }
-
-        // Captcha::reset() 清空独立密钥后自动回退全局 Crypto 密钥
+        // Captcha::reset() 后不会隐式回退 Crypto::setKey()，也不隐式读 APP_KEY
         Captcha::reset();
-        $afterReset = Captcha::create(['code' => '1357']);
-        $this->assertTrue(Captcha::check('1357', $afterReset['key']));
-
-        Captcha::setKey('');
-
-        // 清空全部密钥时报错包含 Captcha 类名
-        Crypto::reset();
+        $_ENV['APP_KEY'] = str_repeat('E', 32);
         try {
             Captcha::create();
-            $this->fail('未配置密钥应抛出 RuntimeException');
-        } catch (RuntimeException $e) {
-            $this->assertStringContainsString(Captcha::class, $e->getMessage());
+            $this->fail('Captcha 未配置密钥时不应回退 Crypto 或 APP_KEY，应抛出 SodiumException');
+        } catch (\SodiumException $e) {
+            $this->assertNotEmpty($e->getMessage());
+        }
+        try {
+            Captcha::check('2468', $resOwn['key']);
+            $this->fail('Captcha::check 未配置密钥时也不应回退 Crypto 或 APP_KEY，应抛出 SodiumException');
+        } catch (\SodiumException $e) {
+            $this->assertNotEmpty($e->getMessage());
+        } finally {
+            unset($_ENV['APP_KEY']);
         }
 
-        // 局部 secretKey 与旧版 0.8.x bcrypt 哈希检测
-        $cfg1 = ['secretKey' => 'custom-captcha-secret-key-1234', 'expire' => 60];
-        $cfg2 = ['secretKey' => 'other-captcha-secret-key-5678'];
+        // 局部 secretKey 独立生效
+        $cfg1 = ['secretKey' => str_pad('custom-captcha-key', 32, '!'), 'expire' => 60];
+        $cfg2 = ['secretKey' => str_pad('other-captcha-key', 32, '!')];
         $res = Captcha::create($cfg1);
         $this->assertTrue(Captcha::check($res['code'], $res['key'], $cfg1));
         $this->assertFalse(Captcha::check($res['code'], $res['key'], $cfg2));
-
-        try {
-            Captcha::check('1234', password_hash('1234', PASSWORD_BCRYPT, ['cost' => 4]), $cfg1);
-            $this->fail('旧版 bcrypt 哈希应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertStringContainsString('0.8.x', $e->getMessage());
-        }
+        $this->assertFalse(Captcha::check('1234', password_hash('1234', PASSWORD_BCRYPT, ['cost' => 4]), $cfg1));
 
         // 普通 Crypto::seal 签发的纯字符串或非 captcha 类型不可冒充验证码令牌
-        Crypto::setKey('captcha-unit-test-key-1234567890');
-        $this->assertFalse(Captcha::check('2468', Crypto::seal('2468')));
-        $this->assertFalse(Captcha::check('2468', Crypto::seal(['t' => 'other', 'c' => '2468', 'e' => time() + 60])));
+        Crypto::setKey($cfg1['secretKey']);
+        $this->assertFalse(Captcha::check('2468', Crypto::seal('2468'), $cfg1));
+        $this->assertFalse(Captcha::check('2468', Crypto::seal(['t' => 'other', 'c' => '2468', 'e' => time() + 60]), $cfg1));
 
-        // 过期验证码拒绝
+        // 过期验证码拒绝；缺失 e 键不触发 PHP 8 Undefined array key 警告
         $expiredKey = Crypto::seal(['t' => 'captcha', 'c' => '2468', 'e' => time() - 5], $cfg1['secretKey']);
         $this->assertFalse(Captcha::check('2468', $expiredKey, $cfg1));
+
+        $noExpireKey = Crypto::seal(['t' => 'captcha', 'c' => '2468'], $cfg1['secretKey']);
+        $this->assertTrue(Captcha::check('2468', $noExpireKey, $cfg1));
     }
 
     /** 测试 onVerified 防重放回调与非法回调异常 */
@@ -166,8 +150,9 @@ class CaptchaTest extends TestCase
     {
         $used = [];
         $seenCode = '';
+        $replayKey = str_pad('replay-test-key', 32, '!');
         $cfg = [
-            'secretKey'  => 'replay-test-key-1234567890',
+            'secretKey'  => $replayKey,
             'onVerified' => function (string $key, string $code) use (&$used, &$seenCode): bool {
                 $seenCode = $code;
                 if (isset($used[$key])) {
@@ -178,12 +163,12 @@ class CaptchaTest extends TestCase
             },
         ];
 
-        $res = Captcha::create(['secretKey' => 'replay-test-key-1234567890', 'code' => 'Xy7K']);
+        $res = Captcha::create(['secretKey' => $replayKey, 'code' => 'Xy7K']);
         $this->assertTrue(Captcha::check(strtoupper($res['code']), $res['key'], $cfg));
         $this->assertSame('xy7k', $seenCode);
         $this->assertFalse(Captcha::check($res['code'], $res['key'], $cfg));
 
         $this->expectException(InvalidArgumentException::class);
-        Captcha::check('1234', 'anykey', ['onVerified' => 'not_a_callable_function_xyz']);
+        Captcha::check('1234', 'anykey', ['secretKey' => $replayKey, 'onVerified' => 'not_a_callable_function_xyz']);
     }
 }

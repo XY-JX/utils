@@ -7,30 +7,35 @@
 namespace xy_jx\Utils\bin;
 
 /**
- * 内部公用工具类（供 Jwt 与 helpers.php 复用）
+ * 内部公用核心工具类（无静态配置）
+ *
+ * 说明：提供 39 位时间前缀全局唯一 ID（globalId）与 2~62 进制高精度转换（baseConvert）。
  */
 class Core
 {
     private const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
     private const BASE36 = '0123456789abcdefghijklmnopqrstuvwxyz';
 
-    /** 生成 39 位时间前缀全局唯一 ID */
+    /**
+     * 生成 39 位时间前缀全局唯一 ID
+     *
+     * @return string 39 位带连字符的全局唯一 ID
+     */
     public static function globalId(): string
     {
         $hex = sprintf('%08x', time()) . bin2hex(random_bytes(12));
         $hex[12] = '4';
         $hex[16] = dechex((hexdec($hex[16]) & 0x3) | 0x8);
-
         return implode('-', str_split($hex, 4));
     }
 
     /**
      * 2~62 进制任意精度转换（非法输入返回 false）
      *
-     * @param mixed $num 待转换数值
-     * @param int $from 原进制（2~62）
-     * @param int $to 目标进制（2~62）
-     * @return string|false
+     * @param mixed $num 待转换的数值或字符串
+     * @param int $from 原进制（2~62），默认 10
+     * @param int $to 目标进制（2~62），默认 36
+     * @return string|false 转换结果；非法输入返回 false
      */
     public static function baseConvert($num, int $from = 10, int $to = 36)
     {
@@ -77,10 +82,10 @@ class Core
     }
 
     /**
-     * 将输入值规范化为待转换字符串
+     * 校验并规范化输入数值为数字字符串
      *
-     * @param mixed $num 待转换数值
-     * @return string
+     * @param mixed $num 输入值
+     * @return string 规范化数字字符串；不支持的类型或非整数浮点返回 ''
      */
     private static function parseInput($num): string
     {
@@ -90,7 +95,14 @@ class Core
         return is_float($num) && is_finite($num) && floor($num) === $num && abs($num) <= 9007199254740991.0 ? sprintf('%.0f', $num) : '';
     }
 
-    /** 优先调用 PHP 原生进制转换函数（2~36 进制且在 int 精度范围内） */
+    /**
+     * 使用 PHP 原生函数转换可安全落入整型范围的 2~36 进制数
+     *
+     * @param string $digits 无前导零的正数字串
+     * @param int $from 原进制
+     * @param int $to 目标进制
+     * @return string|null 转换结果；超出安全整型范围返回 null
+     */
     private static function native(string $digits, int $from, int $to): ?string
     {
         if ($from > 36 || $to > 36) {
@@ -105,19 +117,18 @@ class Core
             return null;
         }
 
-        switch ("{$from}>{$to}") {
-            case '10>2':  return decbin((int)$digits);
-            case '10>8':  return decoct((int)$digits);
-            case '10>16': return dechex((int)$digits);
-            case '2>10':  return (string)bindec($digits);
-            case '8>10':  return (string)octdec($digits);
-            case '16>10': return (string)hexdec($digits);
-        }
-
-        return base_convert($digits, $from, $to);
+        $map = ['10>2' => 'decbin', '10>8' => 'decoct', '10>16' => 'dechex', '2>10' => 'bindec', '8>10' => 'octdec', '16>10' => 'hexdec'];
+        $key = "{$from}>{$to}";
+        return isset($map[$key]) ? (string)$map[$key]($digits) : base_convert($digits, $from, $to);
     }
 
-    /** 任意进制数字串转为十进制字符串 */
+    /**
+     * 任意进制正数字串转十进制字符串
+     *
+     * @param string $digits 无前导零的正数字串
+     * @param int $from 原进制（2~62）
+     * @return string 十进制字符串
+     */
     private static function toDecimal(string $digits, int $from): string
     {
         $inChars = $from <= 36 ? self::BASE36 : self::BASE62;
@@ -132,7 +143,13 @@ class Core
         return $ten;
     }
 
-    /** 十进制字符串转为目标进制数字串（优先 PHP 原生函数与 bcmath） */
+    /**
+     * 十进制字符串转目标进制字符串
+     *
+     * @param string $ten 十进制正数字串
+     * @param int $to 目标进制（2~62）
+     * @return string 目标进制字符串
+     */
     private static function fromDecimal(string $ten, int $to): string
     {
         $native = $to <= 36 ? self::native($ten, 10, $to) : null;
@@ -153,7 +170,16 @@ class Core
         return $out;
     }
 
-    /** 纯字符串长除法 */
+    /**
+     * 无 bcmath 扩展时的大整数长除法进制转换
+     *
+     * @param string $digits 原进制正数字串
+     * @param int $from 原进制
+     * @param int $to 目标进制
+     * @param string $inChars 原进制字符表
+     * @param string $outChars 目标进制字符表
+     * @return string 目标进制字符串
+     */
     private static function longDivide(string $digits, int $from, int $to, string $inChars, string $outChars): string
     {
         $map = array_flip(str_split($inChars));

@@ -10,7 +10,6 @@ namespace xy_jx\Utils\Tests;
 
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
-use ReflectionClass;
 use xy_jx\Utils\QRcode;
 
 /**

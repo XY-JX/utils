@@ -10,6 +10,7 @@ namespace xy_jx\Utils\Tests;
 
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use xy_jx\Utils\Crypto;
 use xy_jx\Utils\WXBizDataCrypt;
 
 /**
@@ -47,12 +48,20 @@ class WXBizDataCryptTest extends TestCase
         $this->encryptedData = base64_encode((string)$cipher);
     }
 
-    /** 测试一行静态解密返回用户数组 */
+    /** 测试一行静态解密返回用户数组（且不受 Crypto 静态 cipher/IV/Tag 干扰、不修改全局状态） */
     public function testDecryptSuccess(): void
     {
-        $data = WXBizDataCrypt::decrypt($this->appid, $this->sessionKey, $this->encryptedData, $this->iv);
-        $this->assertSame('小明', $data['nickName']);
-        $this->assertSame($this->appid, $data['watermark']['appid']);
+        Crypto::setCipher('aes-256-cbc');
+        Crypto::setIv(random_bytes(12));
+        Crypto::setTag(random_bytes(16));
+        try {
+            $data = WXBizDataCrypt::decrypt($this->appid, $this->sessionKey, $this->encryptedData, $this->iv);
+            $this->assertSame('小明', $data['nickName']);
+            $this->assertSame($this->appid, $data['watermark']['appid']);
+            $this->assertSame('aes-256-cbc', Crypto::getCipher());
+        } finally {
+            Crypto::reset();
+        }
     }
 
     /** 测试各类错误抛出对应错误码的 RuntimeException */

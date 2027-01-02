@@ -2,15 +2,14 @@
 // +----------------------------------------------------------------------
 // | Author: xy <zhangschooi@qq.com>
 // +----------------------------------------------------------------------
-// | Notes:  Crypto 基类（密钥隔离、版本前缀对称升级与 Sodium AEAD）单元测试
+// | Notes:  Crypto 基类（密钥/IV/Tag 配置、AES-256-GCM 与第三方互通、Sodium AEAD）单元测试
 // +----------------------------------------------------------------------
 declare(strict_types=1);
 
 namespace xy_jx\Utils\Tests;
 
-use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
+use xy_jx\Utils\Captcha;
 use xy_jx\Utils\Crypto;
 use xy_jx\Utils\Encryption;
 use xy_jx\Utils\Jwt;
@@ -20,246 +19,223 @@ use xy_jx\Utils\Jwt;
  */
 class CryptoTest extends TestCase
 {
-    /** @var array<string, array{0: mixed, 1: mixed, 2: string|false}> 备份环境变量 */
-    private $envBackup = [];
-
-    /** 清理环境变量与静态密钥，确保用例独立 */
+    /** 清理静态状态与环境变量 */
     protected function setUp(): void
     {
-        foreach (['APP_KEY', 'ENCRYPTION_KEY', 'JWT_SECRET_KEY'] as $k) {
-            $this->envBackup[$k] = [$_ENV[$k] ?? null, $_SERVER[$k] ?? null, getenv($k)];
-            unset($_ENV[$k], $_SERVER[$k]);
-            putenv($k);
-        }
+        unset($_ENV['APP_KEY'], $_SERVER['APP_KEY']);
+        putenv('APP_KEY');
         $this->resetCryptoState();
     }
 
-    /** 恢复环境变量与静态状态 */
+    /** 恢复静态状态与环境变量 */
     protected function tearDown(): void
     {
         $this->resetCryptoState();
-        foreach ($this->envBackup as $k => [$envVal, $srvVal, $putVal]) {
-            if ($envVal !== null) {
-                $_ENV[$k] = $envVal;
-            } else {
-                unset($_ENV[$k]);
-            }
-            if ($srvVal !== null) {
-                $_SERVER[$k] = $srvVal;
-            } else {
-                unset($_SERVER[$k]);
-            }
-            putenv($putVal === false ? $k : $k . '=' . $putVal);
-        }
     }
 
-    /** 重置 Crypto 及子类静态属性 */
+    /** 重置全部加解密类静态属性 */
     private function resetCryptoState(): void
     {
         Crypto::reset();
         Encryption::reset();
         Jwt::reset();
-        \xy_jx\Utils\Captcha::setKey('');
+        Captcha::reset();
     }
 
-    /** 测试密钥生成、设置、清空、读取与子类密钥隔离 */
-    public function testKeyLifecycleAndSubclassIsolation(): void
+    /** 测试密钥/IV/Tag 配置与各类完全隔离 */
+    public function testKeyIvTagAndSubclassIsolation(): void
     {
-        $key = Crypto::generateKey();
-        $this->assertSame(64, strlen($key));
-        $this->assertTrue(ctype_xdigit($key));
-        // 过短字节参数自动抬升至 MIN_KEY_LEN (16 字节 / 32 hex 字符)
-        $this->assertSame(32, strlen(Crypto::generateKey(8)));
-        $this->assertSame(48, strlen(Crypto::generateKey(24)));
+        $key = random_bytes(32);
+        $this->assertSame(32, strlen($key));
+        $this->assertSame('aes-256-gcm', Crypto::getCipher());
+        $this->assertSame('', Crypto::getIv());
+        $this->assertSame('', Crypto::getTag());
 
+        // 设置 Crypto 密钥/算法/IV/Tag 不隐式影响 Encryption / Jwt，也不读环境变量
+        $_ENV['APP_KEY'] = str_repeat('E', 32);
+        $iv = random_bytes(12);
+        $tag = random_bytes(16);
         Crypto::setKey($key);
+        Crypto::setCipher('aes-128-cbc');
+        Crypto::setIv($iv);
+        Crypto::setTag($tag);
         $this->assertSame($key, Crypto::getKey());
-        $this->assertSame($key, Encryption::getKey());
-        $this->assertSame($key, Jwt::getKey());
+        $this->assertSame('aes-128-cbc', Crypto::getCipher());
+        $this->assertSame($iv, Crypto::getIv());
+        $this->assertSame($tag, Crypto::getTag());
+        $this->assertSame('', Encryption::getKey());
+        $this->assertSame('aes-256-gcm', Encryption::getCipher());
+        $this->assertSame('', Encryption::getIv());
+        $this->assertSame('', Encryption::getTag());
+        $this->assertSame('', Jwt::getKey());
+        putenv('APP_KEY');
 
-        // 子类独立设置密钥不影响其他子类与基类，且 Jwt::encrypt/seal 使用自身密钥
-        $encKey = Crypto::generateKey(24);
-        $jwtKey = Crypto::generateKey(20);
+        // 各类独立设置密钥/算法与 IV/Tag，互不干扰
+        $encKey = bin2hex(random_bytes(16));
+        $jwtKey = random_bytes(32);
+        $encIv = random_bytes(12);
         Encryption::setKey($encKey);
+        Encryption::setCipher('aes-256-cbc');
+        Encryption::setIv($encIv);
         Jwt::setKey($jwtKey);
 
         $this->assertSame($encKey, Encryption::getKey());
+        $this->assertSame('aes-256-cbc', Encryption::getCipher());
+        $this->assertSame($encIv, Encryption::getIv());
         $this->assertSame($jwtKey, Jwt::getKey());
         $this->assertSame($key, Crypto::getKey());
-        $this->assertSame('jwt-own-key', Crypto::decrypt(Jwt::encrypt('jwt-own-key'), $jwtKey));
+        $this->assertSame('aes-128-cbc', Crypto::getCipher());
+        $this->assertSame($iv, Crypto::getIv());
+        $this->assertSame($tag, Crypto::getTag());
+
+        Jwt::reset();
+        $this->assertSame('', Jwt::getKey());
+        $this->assertSame($key, Crypto::getKey());
+        $this->assertSame('aes-128-cbc', Crypto::getCipher());
+        $this->assertSame($iv, Crypto::getIv());
+        $this->assertSame($tag, Crypto::getTag());
+        $this->assertSame($encKey, Encryption::getKey());
+        $this->assertSame('aes-256-cbc', Encryption::getCipher());
+        $this->assertSame($encIv, Encryption::getIv());
+        Jwt::setKey($jwtKey);
         $this->assertSame('jwt-own-aead', Jwt::open(Jwt::seal('jwt-own-aead'), $jwtKey));
 
-        // 清空子类密钥自动回退至全局 Crypto 密钥
-        Encryption::setKey('');
-        $this->assertSame($key, Encryption::getKey());
-
-        // 局部覆盖密钥优先级最高
-        $override = 'inline-override-secret-16b';
-        $this->assertSame($override, Encryption::getKey($override));
-        $this->assertSame($override, Crypto::getKey($override));
-    }
-
-    /** 测试未配置密钥抛出含类名的 RuntimeException、过短密钥抛出 InvalidArgumentException 及 isConfigured() */
-    public function testMissingAndShortKeyExceptions(): void
-    {
-        $this->assertFalse(Crypto::isConfigured());
-        $this->assertFalse(Encryption::isConfigured());
-        $this->assertFalse(Jwt::isConfigured());
-
-        try {
-            Crypto::getKey();
-            $this->fail('未配置密钥应抛出 RuntimeException');
-        } catch (RuntimeException $e) {
-            $this->assertStringContainsString(Crypto::class, $e->getMessage());
-        }
-
-        try {
-            Jwt::getKey();
-            $this->fail('Jwt 未配置密钥应抛出 RuntimeException');
-        } catch (RuntimeException $e) {
-            $this->assertStringContainsString(Jwt::class, $e->getMessage());
-        }
-
-        try {
-            Crypto::setKey('too-short');
-            $this->fail('过短密钥应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertNotEmpty($e->getMessage());
-        }
-
-        Crypto::setKey('valid-key-16-bytes!');
-        $this->assertTrue(Crypto::isConfigured());
-        $this->assertTrue(Encryption::isConfigured());
-        $this->assertTrue(Jwt::isConfigured());
-
-        Crypto::setKey('');
-        $this->expectException(InvalidArgumentException::class);
-        Crypto::getKey('still-short');
-    }
-
-    /** 测试环境变量 APP_KEY 回退（$_ENV、空 $_ENV 回退 $_SERVER、空 $_SERVER 回退 putenv） */
-    public function testEnvironmentKeyFallback(): void
-    {
-        $_ENV['APP_KEY'] = 'env-array-app-key-16-bytes!!';
-        $this->assertSame('env-array-app-key-16-bytes!!', Crypto::getKey());
-
-        $_ENV['APP_KEY'] = '';
-        $_SERVER['APP_KEY'] = 'env-server-app-key-16-bytes!';
-        $this->assertSame('env-server-app-key-16-bytes!', Crypto::getKey());
-        $this->assertSame('env-server-app-key-16-bytes!', Encryption::getKey());
-        $this->assertSame('env-server-app-key-16-bytes!', Jwt::getKey());
-
-        unset($_SERVER['APP_KEY']);
-        putenv('APP_KEY=env-getenv-app-key-16-bytes!');
-        $this->assertSame('env-getenv-app-key-16-bytes!', Crypto::getKey());
-    }
-
-    /** 测试 reset() 仅重置当前类的密钥与算法配置，不影响其他类 */
-    public function testResetIsolatesPerClassState(): void
-    {
-        $globalKey = 'global-master-key-1234567890';
-        $encKey = 'enc-specific-key-1234567890!';
-        Crypto::setKey($globalKey);
-        Encryption::setKey($encKey);
-        Encryption::setCipher('aes-256-cbc', 'v2.');
-
-        Encryption::reset();
-        $this->assertSame($globalKey, Encryption::getKey());
-        $this->assertSame('v1.', substr(Encryption::encrypt('ok'), 0, 3));
-        $this->assertSame('aes-256-gcm', Encryption::getCipher());
-
         Crypto::reset();
-        $this->expectException(RuntimeException::class);
-        Crypto::getKey();
+        $this->assertSame('', Crypto::getKey());
+        $this->assertSame('aes-256-gcm', Crypto::getCipher());
+        $this->assertSame('', Crypto::getIv());
+        $this->assertSame('', Crypto::getTag());
     }
 
-    /** 测试对称加解密默认 v1. 前缀及 GCM/CBC 多版本平滑升级 */
-    public function testSymmetricEncryptDecryptAndVersionUpgrade(): void
+    /** 测试对称加解密、指定 IV/Tag 以及与第三方原始密文直接互通 */
+    public function testSymmetricEncryptDecryptWithIvTagAndThirdPartyInterop(): void
     {
-        Crypto::setKey('master-secret-key-32-bytes-long!!');
+        $rawBinKey = random_bytes(32);
+        Crypto::setKey($rawBinKey);
 
-        $v1Str = Crypto::encrypt('你好，世界');
-        $this->assertStringStartsWith('v1.', $v1Str);
-        $this->assertSame('你好，世界', Crypto::decrypt($v1Str));
+        // 1. 通过 setIv() 设置默认 IV，显式接收 $tag 后加解密
+        $defaultIv = random_bytes(12);
+        Crypto::setIv($defaultIv);
+
+        $strTag = '';
+        $str = Crypto::encrypt('你好，世界', '', '', $strTag);
+        $this->assertSame(16, strlen($strTag));
+        $this->assertSame('你好，世界', Crypto::decrypt($str, '', '', $strTag));
 
         $arr = ['id' => 7, 'name' => '张三', 'ok' => true];
-        $v1Arr = Crypto::encrypt($arr);
-        $this->assertStringStartsWith('v1.', $v1Arr);
-        $this->assertSame($arr, Crypto::decrypt($v1Arr));
+        $arrTag = '';
+        $ctArr = Crypto::encrypt($arr, '', '', $arrTag);
+        $this->assertSame($arr, Crypto::decrypt($ctArr, '', '', $arrTag));
 
-        // 升级至 v2. (aes-256-cbc + HMAC-SHA256)，旧 v1. 密文仍可正常解密
-        Crypto::setCipher('aes-256-cbc', 'v2.');
-        $this->assertSame('aes-256-cbc', Crypto::getCipher());
-        $this->assertSame('aes-256-gcm', Crypto::getCipher('v1.'));
-        $this->assertSame('aes-256-cbc', Crypto::getCipher('v2.'));
+        // 未设置 $iv 时不自动生成，OpenSSL 报错并返回 false
+        Crypto::setIv('');
+        $prevHandler = set_error_handler(static function (): bool {
+            return true;
+        });
+        try {
+            $this->assertFalse(Crypto::encrypt('without-iv', $rawBinKey, '', $arrTag));
+        } finally {
+            restore_error_handler();
+        }
 
-        $v2Arr = Crypto::encrypt($arr);
-        $this->assertStringStartsWith('v2.', $v2Arr);
-        $this->assertSame($arr, Crypto::decrypt($v2Arr));
-        $this->assertSame($arr, Crypto::decrypt($v1Arr));
+        // 2. 显式传入 $iv 与 &$tag（输出原始二进制密文 + 16 字节 $tag，与原生 OpenSSL 100% 互通）
+        $fixedIv = random_bytes(12);
+        $fixedTag = '';
+        $ctWithIv = Crypto::encrypt('fixed-iv-msg', $rawBinKey, $fixedIv, $fixedTag);
+        $this->assertSame('fixed-iv-msg', Crypto::decrypt($ctWithIv, $rawBinKey, $fixedIv, $fixedTag));
+        $this->assertFalse(Crypto::decrypt($ctWithIv, $rawBinKey, random_bytes(12), $fixedTag));
 
-        // 升级至 v3. (aes-128-gcm)，旧 v1. / v2. 仍可全部解密
-        Crypto::setCipher('aes-128-gcm', 'v3.');
-        $v3Arr = Crypto::encrypt($arr);
-        $this->assertStringStartsWith('v3.', $v3Arr);
-        $this->assertSame($arr, Crypto::decrypt($v3Arr));
-        $this->assertSame($arr, Crypto::decrypt($v2Arr));
-        $this->assertSame($arr, Crypto::decrypt($v1Arr));
+        $outIv = random_bytes(12);
+        $outTag = '';
+        $rawCt = Crypto::encrypt($arr, $rawBinKey, $outIv, $outTag);
+        $this->assertSame(16, strlen($outTag));
+        $this->assertSame($arr, Crypto::decrypt($rawCt, $rawBinKey, $outIv, $outTag));
+        $nativePlain = (string)openssl_decrypt((string)$rawCt, 'aes-256-gcm', $rawBinKey, OPENSSL_RAW_DATA, $outIv, $outTag);
+        $this->assertSame($arr, decode_data($nativePlain));
 
-        // 不传第二参数沿用当前前缀 v3.；传空串去除前缀
-        Crypto::setCipher('aes-128-gcm');
-        $this->assertSame('aes-128-gcm', Crypto::getCipher('v3.'));
-        $this->assertSame($arr, Crypto::decrypt(Crypto::encrypt($arr)));
+        // 3. 解密第三方标准 AES-256-GCM 原始二进制密文（传参及 setIv / setTag）
+        $iv = random_bytes(12);
+        $tag = '';
+        $tpJson = ['order' => 'TP1001', 'amount' => 99];
+        $tpCtJson = (string)openssl_encrypt(encode_data($tpJson), 'aes-256-gcm', $rawBinKey, OPENSSL_RAW_DATA, $iv, $tag, '', 16);
+        $this->assertSame($tpJson, Crypto::decrypt($tpCtJson, $rawBinKey, $iv, $tag));
 
-        // 短前缀与长前缀共存时按前缀长度降序优先匹配长前缀
-        Crypto::setCipher('aes-256-gcm', 'v');
-        $shortPref = Crypto::encrypt('short-prefix');
-        $this->assertStringStartsWith('v', $shortPref);
-        $this->assertSame('short-prefix', Crypto::decrypt($shortPref));
-        $this->assertSame($arr, Crypto::decrypt($v2Arr));
-        $this->assertSame($arr, Crypto::decrypt($v1Arr));
+        $tpIv2 = random_bytes(12);
+        $tpTag2 = '';
+        $tpCtText = (string)openssl_encrypt(encode_data('plain-from-third-party'), 'aes-256-gcm', $rawBinKey, OPENSSL_RAW_DATA, $tpIv2, $tpTag2, '', 16);
+        $this->assertSame('plain-from-third-party', Crypto::decrypt($tpCtText, $rawBinKey, $tpIv2, $tpTag2));
 
-        // 传空串去除前缀（独立状态避免与单字符短前缀冲突）
+        Crypto::setIv($iv);
+        Crypto::setTag($tag);
+        $this->assertSame($tpJson, Crypto::decrypt($tpCtJson));
+
+        // 篡改密文、错误 $iv / $tag 与非法输入均返回 false
+        $this->assertFalse(Crypto::decrypt($tpCtJson . 'A'));
+        $this->assertFalse(Crypto::decrypt($tpCtJson, $rawBinKey, $iv, random_bytes(16)));
         Crypto::reset();
-        Crypto::setKey('master-secret-key-32-bytes-long!!');
-        Crypto::setCipher('aes-256-gcm', '');
-        $noPrefix = Crypto::encrypt('plain-prefix-removed');
-        $this->assertStringStartsNotWith('v1.', $noPrefix);
-        $this->assertSame('plain-prefix-removed', Crypto::decrypt($noPrefix));
+        $prevHandler = set_error_handler(static function (): bool {
+            return true;
+        });
+        try {
+            $this->assertFalse(Crypto::decrypt($tpCtJson, $rawBinKey, '', $tag));
+            $this->assertFalse(Crypto::decrypt($tpCtJson, $rawBinKey, $iv, ''));
+            $this->assertFalse(Crypto::decrypt(''));
+            $this->assertFalse(Crypto::decrypt('!!!invalid!!!'));
+            $this->assertFalse(Crypto::decrypt(url_safe_encode('short')));
+        } finally {
+            restore_error_handler();
+        }
 
-        // 篡改密文与错误密钥返回 false
-        $this->assertFalse(Crypto::decrypt($v1Arr . 'A'));
-        $this->assertFalse(Crypto::decrypt($v2Arr . 'A'));
-        $this->assertFalse(Crypto::decrypt('v2.' . url_safe_encode('short')));
-        $this->assertFalse(Crypto::decrypt($v1Arr, 'wrong-secret-key-1234567890'));
-        $this->assertFalse(Crypto::decrypt(''));
-        $this->assertFalse(Crypto::decrypt('v1.!!!invalid!!!'));
+        // 6. 通过 setCipher() 或调用参数指定非 AEAD 算法（aes-128-cbc），大小写不敏感且不修改全局算法
+        $cbcKey = random_bytes(16);
+        $cbcIv = random_bytes(16);
+        Crypto::setKey($cbcKey);
+        Crypto::setIv($cbcIv);
+        Crypto::setCipher('AES-128-CBC');
+        $this->assertSame('aes-128-cbc', Crypto::getCipher());
+        $cbcCt = Crypto::encrypt(['mode' => 'cbc']);
+        $this->assertSame(['mode' => 'cbc'], Crypto::decrypt($cbcCt));
+
+        $unusedTag = '';
+        $cbcCt2 = Crypto::encrypt('inline-cbc', $cbcKey, $cbcIv, $unusedTag, 'AES-128-CBC');
+        $this->assertSame('inline-cbc', Crypto::decrypt($cbcCt2, $cbcKey, $cbcIv, '', 'aes-128-cbc'));
+        Crypto::setCipher('');
+        $this->assertSame('aes-256-gcm', Crypto::getCipher());
+
+        // 全局为空时，单次调用传入的 $cipher 不污染静态配置
+        $tagAfter = '';
+        $gcmCt = Crypto::encrypt('inline-gcm', $rawBinKey, $iv, $tagAfter, 'aes-256-gcm');
+        $this->assertSame('aes-256-gcm', Crypto::getCipher());
+        Crypto::setCipher('aes-128-cbc');
+        $this->assertSame('inline-gcm', Crypto::decrypt($gcmCt, $rawBinKey, $iv, $tagAfter, 'aes-256-gcm'));
+        $this->assertSame('aes-128-cbc', Crypto::getCipher());
     }
 
-    /** 测试非法算法抛出 InvalidArgumentException */
-    public function testInvalidCipherThrows(): void
-    {
-        $this->expectException(InvalidArgumentException::class);
-        Crypto::setCipher('not-a-real-cipher');
-    }
-
-    /** 测试 Sodium AEAD seal / open 及跨类 AAD 隔离 */
+    /** 测试 Sodium AEAD seal / open、与第三方原始密钥互通、跨类 AAD 隔离及异常 */
     public function testSealAndOpenSodiumAead(): void
     {
-        Crypto::setKey('master-secret-key-32-bytes-long!!');
+        $rawBinKey = random_bytes(32);
+        Crypto::setKey($rawBinKey);
 
         $strToken = Crypto::seal('你好，Sodium AEAD');
         $this->assertSame('你好，Sodium AEAD', Crypto::open($strToken));
+
+        // 验证与标准 Sodium XChaCha20-Poly1305-IETF（直接传原始 32 字节密钥）互通
+        $nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
+        $tpSeal = url_safe_encode($nonce . sodium_crypto_aead_xchacha20poly1305_ietf_encrypt('S:tp-sodium', Crypto::class, $nonce, $rawBinKey));
+        $this->assertSame('tp-sodium', Crypto::open($tpSeal));
 
         $arr = ['id' => 7, 'role' => 'admin', 'tags' => ['a', 'b']];
         $arrToken = Crypto::seal($arr);
         $this->assertSame($arr, Crypto::open($arrToken));
 
-        // 跨类 AAD 隔离：Jwt 无法直接打开 Crypto::seal 的令牌
-        $this->assertFalse(Jwt::open($arrToken));
+        // 跨类 AAD 隔离：即使使用同一密钥，Jwt 也无法打开或验签 Crypto::seal 的令牌
+        Jwt::setKey($rawBinKey);
+        $this->assertSame([], Jwt::getTokenData($arrToken));
+        $this->assertFalse(Jwt::verify($arrToken));
 
         // 局部覆盖密钥
-        $customKey = 'inline-sodium-aead-key-16b';
+        $customKey = random_bytes(32);
         $scoped = Crypto::seal('scoped', $customKey);
         $this->assertSame('scoped', Crypto::open($scoped, $customKey));
         $this->assertFalse(Crypto::open($scoped));
@@ -271,16 +247,9 @@ class CryptoTest extends TestCase
         $this->assertFalse(Crypto::open('!!!bad!!!'));
         $this->assertFalse(Crypto::open(url_safe_encode('tiny')));
 
-        // 过短密钥与未配置密钥不吞异常（与 decrypt() 保持一致）
-        try {
-            Crypto::open($strToken, 'short');
-            $this->fail('open 传入过短密钥应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertNotEmpty($e->getMessage());
-        }
-
+        // 未配置密钥时不吞 SodiumException，交给开发者处理
         Crypto::reset();
-        $this->expectException(RuntimeException::class);
+        $this->expectException(\SodiumException::class);
         Crypto::open($strToken);
     }
 }

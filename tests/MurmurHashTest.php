@@ -44,10 +44,12 @@ class MurmurHashTest extends TestCase
             $this->assertSame(base_convert((string)$int, 10, 32), $b32);
         }
 
-        // 默认种子等价于 0，负数种子安全归约为 32 位无符号整数
+        // 默认种子等价于 0，负数种子与 PHP_INT_MIN 安全归约为 32 位无符号整数且不触发弃用告警
         $this->assertSame(MurmurHash::hash3Hex('abc'), MurmurHash::hash3Hex('abc', 0));
-        $neg = MurmurHash::hash3Int('abc', -1);
-        $this->assertGreaterThanOrEqual(0, $neg);
-        $this->assertLessThanOrEqual(0xffffffff, $neg);
+        foreach ([-1, -42, PHP_INT_MIN, PHP_INT_MAX] as $seed) {
+            $neg = MurmurHash::hash3Int('abc', $seed);
+            $this->assertGreaterThanOrEqual(0, $neg);
+            $this->assertLessThanOrEqual(0xffffffff, $neg);
+        }
     }
 }

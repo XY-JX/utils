@@ -10,9 +10,12 @@ use InvalidArgumentException;
 use xy_jx\Utils\bin\Png;
 
 /**
- * 无 GD 纯 PHP 二维码编码类
+ * 无 GD 纯 PHP 二维码编码类（ISO/IEC 18004 v1~v40，纯内存 Base64 输出，无共享配置，不落盘）
  *
- * 完整支持 ISO/IEC 18004 v1~v40 与 L/M/Q/H 四档纠错，纯内存生成 Base64 与 Data URI，不写入服务器文件。
+ * 常用参数默认值：
+ * - level  : 纠错等级，默认 'M'（支持 'L'/'M'/'Q'/'H' 或 0/1/2/3）
+ * - size   : 单模块像素缩放倍数，默认 4（输出边长上限 1024px）
+ * - margin : 静默区宽度（模块数），默认 1
  */
 class QRcode
 {
@@ -45,52 +48,47 @@ class QRcode
         '6,30,54,78,102,126,150', '6,24,50,76,102,128,154', '6,28,54,80,106,132,158', '6,32,58,84,110,136,162', '6,26,54,82,110,138,166', '6,30,58,86,114,142,170',
     ];
 
-    /** @var int[]|null GF(256) 指数表 */
+    /** @var int[]|null */
     private static $exp;
-
-    /** @var int[]|null GF(256) 对数表 */
+    /** @var int[]|null */
     private static $log;
-
-    /** @var array<int, int[]> RS 生成多项式缓存 */
+    /** @var array<int, int[]> */
     private static $genPoly = [];
-
-    /** @var array<int, int|null> 字母数字映射 */
+    /** @var array<string, int|null>|null */
     private static $alnumMap;
-
-    /** @var array<int, array{0: array<int, int[]>, 1: array<int, bool[]>}> 骨架缓存 */
+    /** @var array<int, array{0: array<int, int[]>, 1: array<int, bool[]>}> */
     private static $frames = [];
 
-    /** 禁止实例化，直接静态调用 */
+    /** 私有构造，禁止实例化 */
     private function __construct()
     {
     }
 
     /**
-     * 生成纯 Base64 格式 PNG 二维码字符串（不写入服务器文件）
+     * 生成纯 Base64 格式 PNG 二维码
      *
-     * @param string $text 待编码文本
-     * @param string|int $level 纠错等级（L/M/Q/H 或 0..3，默认 M）
-     * @param int $size 单模块像素倍数（默认 4）
-     * @param int $margin 白边模块数（默认 1）
-     * @return string
+     * @param string $text 二维码内容
+     * @param string|int $level 纠错等级（'L'/'M'/'Q'/'H' 或 0~3），默认 'M'
+     * @param int $size 单模块像素缩放倍数，默认 4
+     * @param int $margin 静默区宽度（模块数），默认 1
+     * @return string 纯 Base64 PNG 字符串
      */
     public static function base64(string $text, $level = 'M', int $size = 4, int $margin = 1): string
     {
         $data = self::matrix($text, $level);
         $margin = max(0, $margin);
         $pixel = min(max(1, $size), max(1, intdiv(self::MAX_PNG, $data['width'] + 2 * $margin)));
-
         return base64_encode(Png::from1Bit($data['modules'], $pixel, $margin));
     }
 
     /**
-     * 生成 Base64 Data URI 格式 PNG 二维码（不写入服务器文件）
+     * 生成 Base64 Data URI 格式 PNG 二维码
      *
-     * @param string $text 待编码文本
-     * @param string|int $level 纠错等级（L/M/Q/H 或 0..3，默认 M）
-     * @param int $size 单模块像素倍数（默认 4）
-     * @param int $margin 白边模块数（默认 1）
-     * @return string
+     * @param string $text 二维码内容
+     * @param string|int $level 纠错等级（'L'/'M'/'Q'/'H' 或 0~3），默认 'M'
+     * @param int $size 单模块像素缩放倍数，默认 4
+     * @param int $margin 静默区宽度（模块数），默认 1
+     * @return string data:image/png;base64,... 字符串
      */
     public static function dataUri(string $text, $level = 'M', int $size = 4, int $margin = 1): string
     {
@@ -98,12 +96,12 @@ class QRcode
     }
 
     /**
-     * 将文本编码为 0/1 模块矩阵 ['version' => int, 'width' => int, 'modules' => string[]]
+     * 将文本编码为 0/1 模块矩阵
      *
-     * @param string $text 待编码文本
-     * @param string|int $level 纠错等级（L/M/Q/H 或 0..3，默认 M）
-     * @param int $minVersion 最小版本号（1~40）
-     * @param int|null $mask 强制掩码（0~7，null 自动优选）
+     * @param string $text 待编码内容
+     * @param string|int $level 纠错等级（'L'/'M'/'Q'/'H' 或 0~3），默认 'M'
+     * @param int $minVersion 最低版本号（1~40），默认 1
+     * @param int|null $mask 可选固定掩码编号（0~7，null 自动选优）
      * @return array{version: int, width: int, modules: string[]}
      */
     public static function matrix(string $text, $level = 'M', int $minVersion = 1, ?int $mask = null): array
@@ -116,8 +114,7 @@ class QRcode
             throw new InvalidArgumentException('二维码掩码编号必须在 0 到 7 之间。');
         }
 
-        $minVersion = max(1, min(40, $minVersion));
-        [$version, $bytes] = self::buildBytes(self::splitSegments($text), $ec, $minVersion);
+        [$version, $bytes] = self::buildBytes(self::splitSegments($text), $ec, max(1, min(40, $minVersion)));
         $bits = self::interleaveEcc($bytes, $version, $ec);
         [$mod, $func] = self::buildFrame($version);
         $w = count($mod);
@@ -133,15 +130,14 @@ class QRcode
             }
             $rows[] = $row;
         }
-
         return ['version' => $version, 'width' => $w, 'modules' => $rows];
     }
 
     /**
-     * 解析纠错等级（L/M/Q/H 或 0..3）
+     * 解析纠错等级为内部编号
      *
      * @param string|int $level 纠错等级
-     * @return int
+     * @return int 内部纠错等级常量
      */
     private static function parseLevel($level): int
     {
@@ -154,10 +150,10 @@ class QRcode
     }
 
     /**
-     * 按数字 / 字母数字 / 字节模式切分输入
+     * 将输入文本按数字/字母数字/字节模式切分为数据段
      *
-     * @param string $text 原始文本
-     * @return array<int, array{0: int, 1: string}>
+     * @param string $text 输入文本
+     * @return array<int, array{0: int, 1: string}> 模式与段内容列表
      */
     private static function splitSegments(string $text): array
     {
@@ -195,11 +191,11 @@ class QRcode
     }
 
     /**
-     * 查询指定版本与纠错等级的 [每块纠错码字数, 总块数]
+     * 获取指定版本与纠错等级的 RS 纠错码字数与分块数
      *
-     * @param int $version 版本号（1~40）
-     * @param int $ec 纠错等级（0..3）
-     * @return array{0: int, 1: int}
+     * @param int $version 二维码版本号（1~40）
+     * @param int $ec 内部纠错等级编号
+     * @return array{0: int, 1: int} [每块纠错码字长度, 分块总数]
      */
     private static function rsSpec(int $version, int $ec): array
     {
@@ -207,7 +203,13 @@ class QRcode
         return [$nums[$ec * 2], $nums[$ec * 2 + 1]];
     }
 
-    /** 计算指定版本与纠错等级的数据码字容量 */
+    /**
+     * 计算指定版本与纠错等级的数据容量（字节）
+     *
+     * @param int $version 二维码版本号（1~40）
+     * @param int $ec 内部纠错等级编号
+     * @return int 数据容量字节数
+     */
     private static function dataCapacity(int $version, int $ec): int
     {
         $raw = (16 * $version + 128) * $version + 64;
@@ -219,7 +221,13 @@ class QRcode
         return intdiv($raw, 8) - $ecc * $blocks;
     }
 
-    /** 返回模式计数位宽 */
+    /**
+     * 获取指定编码模式与版本的字符计数位宽
+     *
+     * @param int $mode 模式编号（1 数字 / 2 字母数字 / 4 字节）
+     * @param int $version 二维码版本号
+     * @return int 字符计数位宽
+     */
     private static function countBits(int $mode, int $version): int
     {
         $g = $version <= 9 ? 0 : ($version <= 26 ? 1 : 2);
@@ -227,12 +235,12 @@ class QRcode
     }
 
     /**
-     * 构造带终止符与填充字节的码字流，返回 [version, bytes]
+     * 将数据段编码为字节序列并补齐终止符与填充码
      *
-     * @param array<int, array{0: int, 1: string}> $segments 分段列表
-     * @param int $ec 纠错等级
-     * @param int $minVer 最小版本号
-     * @return array{0: int, 1: int[]}
+     * @param array<int, array{0: int, 1: string}> $segments 数据段列表
+     * @param int $ec 内部纠错等级编号
+     * @param int $minVer 最低版本号
+     * @return array{0: int, 1: int[]} [选定版本号, 数据字节数组]
      */
     private static function buildBytes(array $segments, int $ec, int $minVer): array
     {
@@ -290,8 +298,7 @@ class QRcode
             }
             $bytes[] = $b;
         }
-        $pad = 0;
-        for ($target = intdiv($cap, 8); count($bytes) < $target; $pad++) {
+        for ($pad = 0, $target = intdiv($cap, 8); count($bytes) < $target; $pad++) {
             $bytes[] = ($pad & 1) === 0 ? 0xEC : 0x11;
         }
 
@@ -299,12 +306,12 @@ class QRcode
     }
 
     /**
-     * 在 GF(256) 上生成 RS 纠错码字并交织为比特序列
+     * 交错数据块与纠错码字为最终比特流
      *
-     * @param int[] $bytes 数据码字
-     * @param int $version 版本号
-     * @param int $ec 纠错等级
-     * @return int[]
+     * @param int[] $bytes 数据字节数组
+     * @param int $version 二维码版本号（1~40）
+     * @param int $ec 内部纠错等级编号
+     * @return int[] 交错后的比特数组
      */
     private static function interleaveEcc(array $bytes, int $version, int $ec): array
     {
@@ -349,7 +356,11 @@ class QRcode
         return $bits;
     }
 
-    /** 初始化 GF(256) 指数与对数表 */
+    /**
+     * 初始化 GF(256) 指数与对数查找表
+     *
+     * @return void
+     */
     private static function initGf(): void
     {
         self::$exp = array_fill(0, 512, 0);
@@ -368,10 +379,10 @@ class QRcode
     }
 
     /**
-     * 获取 degree 次 RS 生成多项式
+     * 生成指定阶数的 Reed-Solomon 生成多项式
      *
-     * @param int $deg 纠错码字数
-     * @return int[]
+     * @param int $deg 纠错码字阶数
+     * @return int[] 生成多项式系数数组
      */
     private static function genPoly(int $deg): array
     {
@@ -394,12 +405,12 @@ class QRcode
     }
 
     /**
-     * 计算单块 RS 纠错码字
+     * 计算单个数据块的 Reed-Solomon 纠错码字
      *
-     * @param int[] $data 数据块
+     * @param int[] $data 数据块字节
      * @param int[] $gen 生成多项式
-     * @param int $ecLen 纠错码字数
-     * @return int[]
+     * @param int $ecLen 纠错码字长度
+     * @return int[] 纠错码字数组
      */
     private static function rsEncode(array $data, array $gen, int $ecLen): array
     {
@@ -418,10 +429,10 @@ class QRcode
     }
 
     /**
-     * 构建固定图案骨架，返回 [modules, isFunc]
+     * 构建指定版本的二维码功能图形与模块占位框架
      *
-     * @param int $version 版本号
-     * @return array{0: array<int, int[]>, 1: array<int, bool[]>}
+     * @param int $version 二维码版本号（1~40）
+     * @return array{0: array<int, int[]>, 1: array<int, bool[]>} [模块矩阵, 功能模块标记]
      */
     private static function buildFrame(int $version): array
     {
@@ -506,12 +517,12 @@ class QRcode
     }
 
     /**
-     * 蛇形填入码字比特
+     * 按双列蛇形路径将数据位填入非功能模块
      *
-     * @param array<int, int[]> &$mod 模块矩阵
-     * @param array<int, bool[]> $func 固定图案掩码
-     * @param int[] $bits 比特流
-     * @param int $w 矩阵宽
+     * @param array<int, int[]> $mod 模块矩阵引用
+     * @param array<int, bool[]> $func 功能模块标记
+     * @param int[] $bits 待填入比特流
+     * @param int $w 矩阵边长
      * @return void
      */
     private static function placeBits(array &$mod, array $func, array $bits, int $w): void
@@ -537,14 +548,14 @@ class QRcode
     }
 
     /**
-     * 对数据区应用指定掩码并写入格式信息
+     * 对矩阵应用指定掩码并写入格式信息
      *
-     * @param array<int, int[]> $mod 模块矩阵
-     * @param array<int, bool[]> $func 固定图案掩码
+     * @param array<int, int[]> $mod 原始模块矩阵
+     * @param array<int, bool[]> $func 功能模块标记
      * @param int $mask 掩码编号（0~7）
-     * @param int $ec 纠错等级
-     * @param int $w 矩阵宽
-     * @return array<int, int[]>
+     * @param int $ec 内部纠错等级编号
+     * @param int $w 矩阵边长
+     * @return array<int, int[]> 掩码后的模块矩阵
      */
     private static function applyMask(array $mod, array $func, int $mask, int $ec, int $w): array
     {
@@ -554,15 +565,14 @@ class QRcode
                 if ($func[$y][$x]) {
                     continue;
                 }
-                $flip = false;
                 switch ($mask) {
-                    case 0: $flip = (($x + $y) & 1) === 0; break;
-                    case 1: $flip = ($y & 1) === 0; break;
-                    case 2: $flip = ($x % 3) === 0; break;
-                    case 3: $flip = (($x + $y) % 3) === 0; break;
-                    case 4: $flip = ((intdiv($y, 2) + intdiv($x, 3)) & 1) === 0; break;
-                    case 5: $flip = (($x * $y) % 6) === 0; break;
-                    case 6: $flip = (((($x * $y) & 1) + (($x * $y) % 3)) & 1) === 0; break;
+                    case 0:  $flip = (($x + $y) & 1) === 0; break;
+                    case 1:  $flip = ($y & 1) === 0; break;
+                    case 2:  $flip = ($x % 3) === 0; break;
+                    case 3:  $flip = (($x + $y) % 3) === 0; break;
+                    case 4:  $flip = ((intdiv($y, 2) + intdiv($x, 3)) & 1) === 0; break;
+                    case 5:  $flip = (($x * $y) % 6) === 0; break;
+                    case 6:  $flip = (((($x * $y) & 1) + (($x * $y) % 3)) & 1) === 0; break;
                     default: $flip = (((($x + $y) & 1) + (($x * $y) % 3)) & 1) === 0; break;
                 }
                 if ($flip) {
@@ -575,13 +585,13 @@ class QRcode
     }
 
     /**
-     * 在 8 种标准掩码中按惩罚分选择最优矩阵
+     * 尝试 8 种掩码并返回惩罚分最低的最优矩阵
      *
-     * @param array<int, int[]> $mod 模块矩阵
-     * @param array<int, bool[]> $func 固定图案掩码
-     * @param int $ec 纠错等级
-     * @param int $w 矩阵宽
-     * @return array<int, int[]>
+     * @param array<int, int[]> $mod 原始模块矩阵
+     * @param array<int, bool[]> $func 功能模块标记
+     * @param int $ec 内部纠错等级编号
+     * @param int $w 矩阵边长
+     * @return array<int, int[]> 最优掩码矩阵
      */
     private static function bestMask(array $mod, array $func, int $ec, int $w): array
     {
@@ -599,12 +609,12 @@ class QRcode
     }
 
     /**
-     * 写入 15 位 BCH 格式信息
+     * 写入 BCH 格式信息位到二维码矩阵
      *
-     * @param array<int, int[]> &$mod 模块矩阵
-     * @param int $mask 掩码编号
-     * @param int $ec 纠错等级
-     * @param int $w 矩阵宽
+     * @param array<int, int[]> $mod 模块矩阵引用
+     * @param int $mask 掩码编号（0~7）
+     * @param int $ec 内部纠错等级编号
+     * @param int $w 矩阵边长
      * @return void
      */
     private static function writeFormat(array &$mod, int $mask, int $ec, int $w): void
@@ -631,11 +641,11 @@ class QRcode
     }
 
     /**
-     * 计算 ISO/IEC 18004 N1~N4 惩罚分
+     * 按 ISO/IEC 18004 规则计算矩阵掩码惩罚分
      *
-     * @param array<int, int[]> $mod 模块矩阵
-     * @param int $w 矩阵宽
-     * @return int
+     * @param array<int, int[]> $mod 掩码后的模块矩阵
+     * @param int $w 矩阵边长
+     * @return int 惩罚分值（越低越优）
      */
     private static function penalty(array $mod, int $w): int
     {
@@ -674,16 +684,15 @@ class QRcode
                 $score += 3 + ($rRun - 5);
             }
         }
-
         $pct = intdiv($dark * 100, $w * $w);
         return $score + intdiv(abs($pct - 50), 5) * 10;
     }
 
     /**
-     * 按高位优先写入比特
+     * 将整数值按指定位宽写入比特数组
      *
-     * @param int[] &$bits 比特数组引用
-     * @param int $val 数值
+     * @param int[] $bits 比特数组引用
+     * @param int $val 待写入数值
      * @param int $len 位宽
      * @return void
      */

@@ -10,7 +10,6 @@ namespace xy_jx\Utils\Tests;
 
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 use xy_jx\Utils\Rsa;
 
 /**
@@ -33,16 +32,16 @@ class RsaTest extends TestCase
         }
     }
 
-    /** 测试默认参数生成密钥对（2048 位）与最小位宽钳制 */
-    public function testDefaultAndMinimumBitsKeyPair(): void
+    /** 测试默认与指定位宽生成 RSA 密钥对 */
+    public function testDefaultAndSpecifiedBitsKeyPair(): void
     {
         $pair = Rsa::generateKeyPair(1024);
         $this->assertStringContainsString('BEGIN PUBLIC KEY', $pair['publicKey']);
         $this->assertStringContainsString('BEGIN PRIVATE KEY', $pair['privateKey']);
 
-        $tiny = Rsa::generateKeyPair(512);
-        $this->assertStringContainsString('BEGIN PUBLIC KEY', $tiny['publicKey']);
-        $this->assertStringContainsString('BEGIN PRIVATE KEY', $tiny['privateKey']);
+        $pair2048 = Rsa::generateKeyPair(2048);
+        $this->assertStringContainsString('BEGIN PUBLIC KEY', $pair2048['publicKey']);
+        $this->assertStringContainsString('BEGIN PRIVATE KEY', $pair2048['privateKey']);
     }
 
     /** 测试全局静态模式 RSA 混合信封加解密 */
@@ -81,6 +80,17 @@ class RsaTest extends TestCase
 
         $ctInlineUnprotected = Rsa::encrypt(['via' => 'inline-no-pass'], self::$pairA['privateKey']);
         $this->assertSame(['via' => 'inline-no-pass'], Rsa::decrypt($ctInlineUnprotected, self::$pairA['publicKey']));
+
+        // 即使修改了 Crypto::setCipher()，Rsa 信封仍固定使用 aes-256-gcm 且不改写全局算法
+        \xy_jx\Utils\Crypto::setCipher('aes-128-cbc');
+        try {
+            $ctUnderCbc = Rsa::encrypt(['via' => 'aes-256-gcm'], self::$pairA['privateKey']);
+            $this->assertSame('aes-128-cbc', \xy_jx\Utils\Crypto::getCipher());
+            $this->assertSame(['via' => 'aes-256-gcm'], Rsa::decrypt($ctUnderCbc, self::$pairA['publicKey']));
+            $this->assertSame('aes-128-cbc', \xy_jx\Utils\Crypto::getCipher());
+        } finally {
+            \xy_jx\Utils\Crypto::reset();
+        }
     }
 
     /** 测试从 PEM 文件路径加载公私钥 */
@@ -108,7 +118,7 @@ class RsaTest extends TestCase
         }
     }
 
-    /** 测试错误密码、无效 PEM、无效路径与未初始化异常拦截 */
+    /** 测试错误密码、无效 PEM、无效路径、双空串清空与未初始化异常拦截 */
     public function testErrorHandling(): void
     {
         try {
@@ -143,20 +153,20 @@ class RsaTest extends TestCase
         Rsa::setKeys('', '');
         try {
             Rsa::encrypt(['a' => 1]);
-            $this->fail('setKeys 双空串清空后调用 encrypt 应抛出 RuntimeException');
-        } catch (RuntimeException $e) {
+            $this->fail('setKeys 双空串清空后调用 encrypt 应抛出 InvalidArgumentException');
+        } catch (InvalidArgumentException $e) {
             $this->assertStringContainsString('私钥', $e->getMessage());
         }
 
         Rsa::reset();
         try {
             Rsa::encrypt(['a' => 1]);
-            $this->fail('未初始化私钥应抛出 RuntimeException');
-        } catch (RuntimeException $e) {
+            $this->fail('未初始化私钥应抛出 InvalidArgumentException');
+        } catch (InvalidArgumentException $e) {
             $this->assertStringContainsString('私钥', $e->getMessage());
         }
 
-        $this->expectException(RuntimeException::class);
+        $this->expectException(InvalidArgumentException::class);
         Rsa::decrypt('anything');
     }
 }

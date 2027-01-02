@@ -9,45 +9,50 @@ namespace xy_jx\Utils;
 use xy_jx\Utils\bin\Core;
 
 /**
- * 加密令牌签发与校验类
+ * 加密令牌签发与校验类（继承自 Crypto，复用基类 Sodium AEAD XChaCha20-Poly1305-IETF，不使用 iv/tag）
  *
- * 基于 Crypto 基类与 Sodium AEAD (XChaCha20-Poly1305-IETF) 签发并校验加密不透明令牌（非 RFC 7519 明文 JWS）。
- * 持有独立密钥（未设置时回退全局默认密钥），调用时可传入密钥字符串或配置数组 ['key','iss','aud','type','expires']。
+ * 静态配置项（与 Crypto、Encryption 独立，不跨类回退、不读环境变量）：
+ * - key     : 独立 JWT 密钥，默认 ''（精确 32 字节原始密钥，支持 32 字节二进制或 32 位十六进制字符串，可通过 setKey() 设置或调用时传入）
+ *
+ * 调用期配置数组 $config（可直接传 32 字节密钥字符串，或传关联数组按次覆盖）：
+ * - key     : 加密密钥，默认 ''（为空时回退 Jwt::setKey() 设置的静态密钥）
+ * - iss     : 签发者标识，默认 'xy-jx'
+ * - aud     : 接收者标识，默认 'xy-jx'
+ * - type    : 令牌类型，默认 'Bearer'
+ * - expires : 默认有效期（秒），默认 604800（7 天）
  */
 class Jwt extends Crypto
 {
-    /** @var string 独立 JWT 密钥（为空时回退全局默认密钥） */
+    /** @var string 独立 JWT 密钥（精确 32 字节原始密钥） */
     protected static $key = '';
 
-    /** @var array<string, string> 独立对称加密算法版本映射 */
-    protected static $ciphers = [
-        'v1.' => 'aes-256-gcm',
-    ];
-
-    /** @var string 当前输出密文使用的版本前缀 */
-    protected static $prefix = 'v1.';
-
-    private const DEFAULTS = ['key' => '', 'iss' => 'xy-jx', 'aud' => 'xy-jx', 'type' => 'Bearer', 'expires' => 604800];
+    /**
+     * 清空 JWT 密钥配置
+     *
+     * @return void
+     */
+    public static function reset(): void
+    {
+        self::$key = '';
+    }
 
     /**
-     * 签发加密令牌，返回 ['type', 'iat', 'exp', 'uuid', 'token']
+     * 签发加密令牌
      *
      * @param array<string, mixed> $user 用户载荷
-     * @param array<string, mixed> $auth 权限载荷
-     * @param int $expire 有效期秒数（0 使用默认有效期 7 天）
-     * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
-     * @return array<string, mixed>
+     * @param array<string, mixed> $auth 权限载荷，默认 []
+     * @param int $expire 有效期秒数（0 使用配置中的 expires）
+     * @param string|array<string, mixed>|null $config 可选 32 字节密钥字符串或配置数组
+     * @return array<string, mixed> ['type', 'iat', 'exp', 'uuid', 'token']
      */
     public static function getToken(array $user, array $auth = [], int $expire = 0, $config = null): array
     {
         $cfg = self::parseConfig($config);
         $time = time();
-        $exp = $time + ($expire !== 0 ? $expire : $cfg['expires']);
+        $exp = $time + ($expire ?: $cfg['expires']);
         $uuid = Core::globalId();
         $payload = ['iss' => $cfg['iss'], 'aud' => $cfg['aud'], 'type' => $cfg['type'], 'iat' => $time, 'exp' => $exp, 'user' => $user, 'auth' => $auth, 'uuid' => $uuid];
-        $token = self::seal($payload, $cfg['key']);
-
-        return ['type' => $cfg['type'], 'iat' => $time, 'exp' => $exp, 'uuid' => $uuid, 'token' => $token];
+        return ['type' => $cfg['type'], 'iat' => $time, 'exp' => $exp, 'uuid' => $uuid, 'token' => self::seal($payload, $cfg['key'])];
     }
 
     /**
@@ -55,28 +60,24 @@ class Jwt extends Crypto
      *
      * @param string $token 加密令牌
      * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
-     * @return bool
+     * @return bool 有效返回 true，否则返回 false
      */
     public static function verify(string $token, $config = null): bool
     {
-        return !empty(self::checkToken($token, self::parseConfig($config)));
+        return self::checkToken($token, self::parseConfig($config)) !== [];
     }
 
     /**
-     * 校验并解析令牌载荷，返回 ['user', 'uuid', 'auth', 'iat', 'exp']（无效令牌返回空数组）
+     * 校验并解析令牌载荷（无效返回空数组）
      *
      * @param string $token 加密令牌
      * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
-     * @return array<string, mixed>
+     * @return array<string, mixed> ['user', 'uuid', 'auth', 'iat', 'exp']
      */
     public static function parse(string $token, $config = null): array
     {
         $data = self::checkToken($token, self::parseConfig($config));
-        if ($data === []) {
-            return [];
-        }
-
-        return [
+        return $data === [] ? [] : [
             'user' => $data['user'] ?? [],
             'uuid' => $data['uuid'] ?? null,
             'auth' => $data['auth'] ?? [],
@@ -86,57 +87,32 @@ class Jwt extends Crypto
     }
 
     /**
-     * 通过有效令牌获取用户信息及可选的 uuid、auth、iat 引用输出
-     *
-     * @param string $token 加密令牌
-     * @param mixed|null &$uuid 令牌唯一 ID
-     * @param mixed|null &$auth 权限数组
-     * @param mixed|null &$iat 签发时间戳
-     * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
-     * @return array<string, mixed>
-     */
-    public static function getUser(string $token, &$uuid = null, &$auth = null, &$iat = null, $config = null): array
-    {
-        $parsed = self::parse($token, $config);
-        $uuid = $parsed['uuid'] ?? null;
-        $auth = $parsed['auth'] ?? [];
-        $iat = $parsed['iat'] ?? 0;
-
-        return $parsed['user'] ?? [];
-    }
-
-    /**
      * 解析令牌原始载荷（不校验过期时间）
      *
      * @param string $token 加密令牌
      * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
-     * @return array<string, mixed>
+     * @return array<string, mixed> 原始载荷数组；无效返回空数组
      */
     public static function getTokenData(string $token, $config = null): array
     {
-        $cfg = self::parseConfig($config);
-        $data = self::open($token, $cfg['key']);
-
+        $data = self::open($token, self::parseConfig($config)['key']);
         return is_array($data) ? $data : [];
     }
 
     /**
-     * 合并默认配置与局部密钥或配置数组
+     * 解析局部密钥字符串或合并配置数组
      *
      * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
      * @return array<string, mixed>
      */
     private static function parseConfig($config): array
     {
-        $cfg = self::DEFAULTS;
+        $cfg = ['key' => '', 'iss' => 'xy-jx', 'aud' => 'xy-jx', 'type' => 'Bearer', 'expires' => 604800];
         if (is_string($config)) {
             $cfg['key'] = $config;
         } elseif (is_array($config)) {
-            foreach (self::DEFAULTS as $k => $v) {
-                if (isset($config[$k])) {
-                    $cfg[$k] = $k === 'expires' ? (int)$config[$k] : (string)$config[$k];
-                }
-            }
+            $cfg = array_merge($cfg, $config);
+            $cfg['expires'] = (int)$cfg['expires'];
         }
         return $cfg;
     }
@@ -144,8 +120,9 @@ class Jwt extends Crypto
     /**
      * 解密并校验令牌有效期、iss 与 aud
      *
+     * @param string $token 加密令牌
      * @param array<string, mixed> $cfg 解析后的配置数组
-     * @return array<string, mixed>
+     * @return array<string, mixed> 校验通过返回原始载荷，否则返回空数组
      */
     private static function checkToken(string $token, array $cfg): array
     {

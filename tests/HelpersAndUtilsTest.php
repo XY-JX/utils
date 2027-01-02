@@ -14,9 +14,7 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use xy_jx\Utils\bin\Core;
 use xy_jx\Utils\bin\Png;
-use xy_jx\Utils\Crypto;
 use xy_jx\Utils\Excel;
-use xy_jx\Utils\Rmb;
 
 /**
  * Excel、内部基础工具类与全局辅助函数综合测试
@@ -26,16 +24,13 @@ class HelpersAndUtilsTest extends TestCase
     /** 初始化基础密钥环境 */
     protected function setUp(): void
     {
-        Crypto::setKey('helpers-unit-test-key-1234567890');
+        \xy_jx\Utils\Encryption::setKey(str_pad('helpers-unit-test-key', 32, '!'));
     }
 
     /** 清理全局密钥 */
     protected function tearDown(): void
     {
-        $ref = new \ReflectionClass(Crypto::class);
-        $prop = $ref->getProperty('key');
-        $prop->setAccessible(true);
-        $prop->setValue(null, '');
+        \xy_jx\Utils\Encryption::reset();
     }
 
     /** 测试 encode_data / decode_data 与 url_safe_encode / url_safe_decode */
@@ -412,8 +407,19 @@ class HelpersAndUtilsTest extends TestCase
             @rmdir($dir);
         }
 
-        $this->assertSame(['ok' => 1], decrypt_data(encrypt_data(['ok' => 1])));
-        $this->assertSame('hi', decrypt_data(encrypt_data('hi', 'custom-helper-key-16b'), 'custom-helper-key-16b'));
-        $this->assertFalse(decrypt_data('bad-ciphertext'));
+        $customKey = str_pad('custom-helper-key', 32, '!');
+        $customIv = random_bytes(12);
+        $helperTag = '';
+        $helperCt = encrypt_data(['ok' => 1], $customKey, $customIv, $helperTag);
+        $this->assertSame(['ok' => 1], decrypt_data($helperCt, $customKey, $customIv, $helperTag));
+        $strTag = '';
+        $this->assertSame('hi', decrypt_data(encrypt_data('hi', $customKey, $customIv, $strTag), $customKey, $customIv, $strTag));
+        $this->assertFalse(decrypt_data('bad-ciphertext', $customKey, $customIv, $strTag));
+
+        $cbcKey = random_bytes(16);
+        $cbcIv = random_bytes(16);
+        $cbcTag = '';
+        $cbcCt = encrypt_data('cbc-helper', $cbcKey, $cbcIv, $cbcTag, 'AES-128-CBC');
+        $this->assertSame('cbc-helper', decrypt_data($cbcCt, $cbcKey, $cbcIv, '', 'aes-128-cbc'));
     }
 }

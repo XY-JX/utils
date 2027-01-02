@@ -2,6 +2,34 @@
 
 本项目所有重要变更均记录于此文件。
 
+## [1.2.0] - 2027-01-02
+
+### Added
+
+- `Crypto` 新增 `setCipher()` / `getCipher()` 方法，`Crypto::encrypt()` / `decrypt()` 与 `helpers.php` 的 `encrypt_data()` / `decrypt_data()` 支持可选 `$cipher` 参数（默认 `'aes-256-gcm'`）；`Encryption` 新增独立 `$cipher` 静态配置，与 `Crypto` 完全隔离。
+
+### Changed
+
+- `Crypto` 精简为直接调用 `openssl_encrypt()` / `openssl_decrypt()` 的原始二进制密文模式：移除 `hash('sha256', ...)` 隐式密钥变换、版本前缀路由、`APP_KEY`/环境变量隐式探测；`$iv` / `$tag` 默认值统一为 `''`，不自动生成密钥或 IV；`decrypt()` 兼容本库 `encode_data()` 格式与第三方原始 JSON/纯文本密文。
+- `WXBizDataCrypt::decrypt()` 改为直接调用 `Crypto::decrypt()` 执行 `AES-128-CBC` 解密。
+- `Jwt` 保持继承 `Crypto` 复用 Sodium AEAD（`XChaCha20-Poly1305-IETF`），重写 `reset()` 仅清理自身密钥，移除旧引用输出方法 `getUser()` 及多余的 `$iv` / `$tag` 静态声明。
+- `Captcha` 精简为独立密钥配置（缺密钥直接抛 `SodiumException`），移除 `trim($key)`，并为 `create()` / `check()` 补全清晰配置说明。
+- `Rsa` 直接使用 `random_bytes(32)` 生成信封密钥、补充 AES 加密失败检查，并在加解密时显式传入 `'aes-256-gcm'`。
+- `Excel::header()` 清洗工作表名称中的非法字符（`: \ / ? * [ ]`）。
+- 全库源码类注释与 `src/helpers.php` 函数注释补全参数、默认值与返回值说明；同步梳理 `README.md`。
+
+### Fixed
+
+- 修复 `Captcha::check()` 解密载荷缺少 `e` 键时在 PHP 8 下报 `Undefined array key "e"` 警告的问题。
+- 修复 `MurmurHash::hash3Int()` 在传入 `PHP_INT_MIN` 时 `abs()` 溢出为 float 导致的 PHP 8 弃用告警。
+- 修复 `Rmb::rmbCapital()` 在金额超过 `10^20` 范围时高位截断错误的问题。
+
+### Removed
+
+- 移除 `Crypto` 的 `isConfigured()`、`generateKey()`、`MIN_KEY_LEN`、`set()`/`get()` 魔法兼容及隐式环境变量/框架配置回退。
+- 移除 `Jwt::getUser()` 引用输出方法。
+- 移除 `Captcha` 对 0.8.x bcrypt 哈希（`$2y$`/`$2b$`）的兼容提示逻辑。
+
 ## [1.1.1] - 2027-01-01
 
 ### Added

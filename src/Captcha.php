@@ -7,35 +7,53 @@
 namespace xy_jx\Utils;
 
 use InvalidArgumentException;
-use RuntimeException;
 use xy_jx\Utils\bin\Png;
 
 /**
- * 纯 PHP 无 GD 验证码类
+ * 纯 PHP 无 GD 验证码类（位图渲染 + Sodium AEAD 无状态校验，无 GD、无外部字体）
  *
- * 支持一行静态调用，无 GD、无外部字体依赖，Sodium AEAD 无状态校验并支持防重放回调。
+ * 静态配置项（与 Crypto、Encryption、Jwt 完全隔离，不跨类回退、不读环境变量）：
+ * - key        : 验证码独立密钥，默认 ''（精确 32 字节原始密钥，支持 32 字节二进制或 32 位十六进制字符串）
+ *
+ * create($config) 配置项：
+ * - secretKey  : 独立密钥，默认 ''（为空时使用 Captcha::setKey()；均未设置时抛 SodiumException）
+ * - expire     : 有效期（秒），默认 300（<= 0 永不过期）
+ * - length     : 非算术模式字符长度，默认 4
+ * - math       : 是否生成算术验证码，默认 false
+ * - dataUri    : 是否返回 data:image/png;base64,...，默认 true（false 时返回纯 Base64 字符串）
+ * - code       : 指定固定验证码明文（仅测试/联用），默认 ''
+ *
+ * check($code, $key, $config) 配置项：
+ * - secretKey  : 独立密钥，默认 ''（为空时使用 Captcha::setKey()）
+ * - onVerified : 校验通过后的防重放回调 callable(string $key, string $code): bool（返回 false 则校验失败），默认 null
  */
 class Captcha
 {
     private const CODE_SET = '2345678abcdefhijkmnpqrstuvwxyzABCDEFGHJKLMNPQRTUVWXY';
 
-    /** @var string 验证码独立密钥（为空时回退全局默认密钥） */
+    /** @var string 验证码独立密钥（精确 32 字节原始密钥） */
     private static $key = '';
 
     private function __construct()
     {
     }
 
-    /** 设置验证码独立密钥（为空时回退全局默认密钥） */
+    /**
+     * 设置验证码独立密钥（精确 32 字节原始密钥）
+     *
+     * @param string $key 32 字节原始密钥
+     * @return void
+     */
     public static function setKey(string $key): void
     {
-        if ($key !== '' && strlen($key) < Crypto::MIN_KEY_LEN) {
-            throw new InvalidArgumentException('密钥长度不能少于 ' . Crypto::MIN_KEY_LEN . ' 字节。');
-        }
         self::$key = $key;
     }
 
-    /** 清空验证码独立密钥配置（适用于常驻内存框架清理） */
+    /**
+     * 清空验证码独立密钥配置
+     *
+     * @return void
+     */
     public static function reset(): void
     {
         self::$key = '';
@@ -44,14 +62,14 @@ class Captcha
     /**
      * 生成验证码图片、明文与 AEAD 签名密钥
      *
-     * @param array<string, mixed> $config 可配置项：secretKey, expire, length, math, dataUri, code（仅测试/联调用，生产勿传）
+     * @param array<string, mixed> $config
      * @return array{key: string, code: string, img: string}
      */
     public static function create(array $config = []): array
     {
         $secretKey = self::resolveKey($config);
         $expire = (int)($config['expire'] ?? 300);
-        $length = max(1, (int)($config['length'] ?? 4));
+        $length = (int)($config['length'] ?? 4);
         $fixed = trim((string)($config['code'] ?? ''));
 
         if ($fixed !== '') {
@@ -76,34 +94,28 @@ class Captcha
         }
 
         $expireAt = $expire > 0 ? time() + $expire : 0;
-        $tokenKey = Crypto::seal(['t' => 'captcha', 'c' => $code, 'e' => $expireAt], $secretKey);
         $b64 = base64_encode(self::render($display));
 
         return [
-            'key'  => $tokenKey,
+            'key'  => Crypto::seal(['t' => 'captcha', 'c' => $code, 'e' => $expireAt], $secretKey),
             'code' => $code,
-            'img'  => (bool)($config['dataUri'] ?? true) ? 'data:image/png;base64,' . $b64 : $b64,
+            'img'  => ($config['dataUri'] ?? true) ? 'data:image/png;base64,' . $b64 : $b64,
         ];
     }
 
     /**
-     * 校验用户输入的验证码与签名密钥
+     * 校验用户输入的验证码与签名密钥（支持 secretKey、onVerified 防重放回调）
      *
-     * @param string $code 用户输入验证码
-     * @param string $key 签名密钥
-     * @param array<string, mixed> $config 可配置项：secretKey, onVerified
-     * @return bool
+     * @param string $code 用户输入的验证码明文
+     * @param string $key create() 返回的签名密钥
+     * @param array<string, mixed> $config 可选配置（secretKey、onVerified）
+     * @return bool 校验通过返回 true，否则返回 false
      */
     public static function check(string $code, string $key, array $config = []): bool
     {
         $code = strtolower(trim($code));
-        $key = trim($key);
         if ($code === '' || $key === '') {
             return false;
-        }
-
-        if (preg_match('/^\$2[aby]\$/', $key) === 1) {
-            throw new InvalidArgumentException('检测到旧版 0.8.x bcrypt 验证码哈希，1.0.0 已改为 Sodium AEAD 令牌，请重新生成验证码并清理旧缓存。');
         }
 
         $onVerified = $config['onVerified'] ?? null;
@@ -112,13 +124,7 @@ class Captcha
         }
 
         $data = Crypto::open($key, self::resolveKey($config));
-        if (!is_array($data) || ($data['t'] ?? '') !== 'captcha') {
-            return false;
-        }
-        if ($data['e'] > 0 && time() > $data['e']) {
-            return false;
-        }
-        if (!hash_equals((string)$data['c'], $code)) {
+        if (!is_array($data) || ($data['t'] ?? '') !== 'captcha' || (($data['e'] ?? 0) > 0 && time() > $data['e']) || !hash_equals((string)$data['c'], $code)) {
             return false;
         }
 
@@ -126,21 +132,26 @@ class Captcha
     }
 
     /**
-     * 解析本次调用的有效密钥：局部 secretKey -> Captcha 密钥 -> 全局默认密钥
+     * 解析验证码独立密钥（禁止跨类回退到 Crypto）
      *
-     * @param array<string, mixed> $config 配置项
-     * @return string
+     * @param array<string, mixed> $config 可选配置
+     * @return string 32 字节原始密钥
      */
     private static function resolveKey(array $config): string
     {
-        $secretKey = (string)($config['secretKey'] ?? '') ?: self::$key;
-        if ($secretKey === '' && !Crypto::isConfigured()) {
-            throw new RuntimeException(self::class . ' 未配置有效密钥，请调用 Captcha::setKey()、Crypto::setKey() 或设置环境变量 APP_KEY。');
+        $key = (string)($config['secretKey'] ?? '') ?: self::$key;
+        if ($key === '') {
+            throw new \SodiumException('未配置验证码密钥。');
         }
-        return $secretKey;
+        return $key;
     }
 
-    /** 生成指定长度的加密安全随机验证码字符 */
+    /**
+     * 从安全字符集中生成随机验证码字符串
+     *
+     * @param int $length 字符长度
+     * @return string 随机字符串
+     */
     private static function randomChars(int $length): string
     {
         $max = strlen(self::CODE_SET) - 1;
@@ -151,11 +162,16 @@ class Captcha
         return $out;
     }
 
-    /** 渲染验证码 RGB 画布并编码为 PNG 二进制串 */
+    /**
+     * 纯 PHP 渲染验证码 RGB 画布并编码为 PNG 二进制串
+     *
+     * @param string $text 待绘制文本
+     * @return string PNG 二进制数据
+     */
     private static function render(string $text): string
     {
         $chars = str_split($text);
-        $cell = max(2, (int)round((count($chars) > 6 ? 21 : 25) / 7));
+        $cell = (int)round((count($chars) > 6 ? 21 : 25) / 7);
         $charW = 5 * $cell;
         $charH = 7 * $cell;
         $stepX = $charW + $cell * 2;
@@ -174,14 +190,12 @@ class Captcha
         }
 
         $curve = [(int)round($bg[0] + ($fg[0] - $bg[0]) * 0.28), (int)round($bg[1] + ($fg[1] - $bg[1]) * 0.28), (int)round($bg[2] + ($fg[2] - $bg[2]) * 0.28)];
-        $amp = max(2, (int)($h * 0.14));
+        $amp = (int)($h * 0.14);
         $freq = random_int(16, 28) / 100.0;
         $phase = random_int(0, 314) / 100.0;
         for ($x = 0; $x < $w; $x++) {
             $cy = (int)round($h * 0.5 + $amp * sin($x * $freq + $phase));
-            if ($cy >= 0 && $cy < $h) {
-                $canvas[$cy][$x] = $curve;
-            }
+            $canvas[$cy][$x] = $curve;
         }
 
         $totalW = count($chars) * $stepX - $cell * 2;

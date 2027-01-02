@@ -6,11 +6,14 @@
 // +----------------------------------------------------------------------
 namespace xy_jx\Utils;
 
-use InvalidArgumentException;
 use RuntimeException;
 
 /**
- * Ed25519 现代数字签名与验签类（基于 PHP 原生 ext-sodium，密钥短、速度快、零第三方依赖）。
+ * Ed25519 数字签名与验签类（基于原生 ext-sodium）
+ *
+ * 静态配置项（通过 setKeys() 设置，reset() 清空，调用时传参优先）：
+ * - publicKey : 全局 Ed25519 公钥（Base64URL 编码的 32 字节），默认 ''
+ * - secretKey : 全局 Ed25519 私钥（Base64URL 编码的 64 字节），默认 ''
  */
 class Sign
 {
@@ -20,20 +23,24 @@ class Sign
     /** @var string 全局 Ed25519 私钥（Base64URL） */
     private static $secretKey = '';
 
-    /** 设置全局 Ed25519 公私钥（Base64URL 编码） */
+    /**
+     * 设置全局 Ed25519 公私钥（Base64URL 编码；同时传空串清空配置）
+     *
+     * @param string $publicKey Base64URL 编码的公钥
+     * @param string $secretKey Base64URL 编码的私钥
+     * @return void
+     */
     public static function setKeys(string $publicKey, string $secretKey): void
     {
-        if ($publicKey !== '' && (($bin = url_safe_decode($publicKey)) === false || strlen($bin) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES)) {
-            throw new InvalidArgumentException('Ed25519 公钥格式无效。');
-        }
-        if ($secretKey !== '' && (($bin = url_safe_decode($secretKey)) === false || strlen($bin) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES)) {
-            throw new InvalidArgumentException('Ed25519 私钥格式无效。');
-        }
         self::$publicKey = $publicKey;
         self::$secretKey = $secretKey;
     }
 
-    /** 清空全局 Ed25519 密钥配置（适用于常驻内存框架清理） */
+    /**
+     * 清空全局 Ed25519 密钥配置
+     *
+     * @return void
+     */
     public static function reset(): void
     {
         self::$publicKey = '';
@@ -48,7 +55,6 @@ class Sign
     public static function generateKeyPair(): array
     {
         $pair = sodium_crypto_sign_keypair();
-
         return [
             'publicKey' => url_safe_encode(sodium_crypto_sign_publickey($pair)),
             'secretKey' => url_safe_encode(sodium_crypto_sign_secretkey($pair)),
@@ -60,20 +66,14 @@ class Sign
      *
      * @param string $data 待签名数据
      * @param string $secretKey 可选 Base64URL 编码的 64 字节私钥（为空则使用全局私钥）
-     * @return string
+     * @return string Base64URL 编码的签名串
      */
     public static function sign(string $data, string $secretKey = ''): string
     {
-        $key = $secretKey !== '' ? $secretKey : self::$secretKey;
-        if ($key === '') {
-            throw new RuntimeException('未配置 Ed25519 私钥，请调用 setKeys() 或在签名时传入 $secretKey。');
-        }
-
-        $bin = url_safe_decode($key);
+        $bin = url_safe_decode($secretKey ?: self::$secretKey);
         if ($bin === false || strlen($bin) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES) {
-            throw new InvalidArgumentException('Ed25519 私钥格式无效。');
+            throw new RuntimeException('Ed25519 私钥未配置或格式无效。');
         }
-
         return url_safe_encode(sodium_crypto_sign_detached($data, $bin));
     }
 
@@ -83,21 +83,15 @@ class Sign
      * @param string $data 原始数据
      * @param string $signature Base64URL 编码的签名串
      * @param string $publicKey 可选 Base64URL 编码的 32 字节公钥（为空则使用全局公钥）
-     * @return bool
+     * @return bool 验签通过返回 true，否则返回 false
      */
     public static function verify(string $data, string $signature, string $publicKey = ''): bool
     {
-        $key = $publicKey !== '' ? $publicKey : self::$publicKey;
-        if ($key === '') {
-            return false;
-        }
-
         $sigBin = url_safe_decode($signature);
-        $pubBin = url_safe_decode($key);
-        if ($sigBin === false || strlen($sigBin) !== SODIUM_CRYPTO_SIGN_BYTES || $pubBin === false || strlen($pubBin) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+        $pubBin = url_safe_decode($publicKey ?: self::$publicKey);
+        if ($sigBin === false || $pubBin === false || strlen($sigBin) !== SODIUM_CRYPTO_SIGN_BYTES || strlen($pubBin) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
             return false;
         }
-
         return sodium_crypto_sign_verify_detached($sigBin, $data, $pubBin);
     }
 }

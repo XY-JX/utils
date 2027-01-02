@@ -68,5 +68,7 @@ class RmbTest extends TestCase
         }
         $this->assertSame('', Rmb::rmbCapital(NAN));
         $this->assertSame('', Rmb::rmbCapital(INF));
+        $this->assertSame('', Rmb::rmbCapital('1e20'));
+        $this->assertSame('', Rmb::rmbCapital('1e30'));
     }
 }

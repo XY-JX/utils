@@ -8,7 +8,6 @@ declare(strict_types=1);
 
 namespace xy_jx\Utils\Tests;
 
-use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use xy_jx\Utils\Sign;
@@ -83,19 +82,16 @@ class SignTest extends TestCase
 
         try {
             Sign::sign('hello', 'bad-secret-key');
-            $this->fail('非法私钥应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
+            $this->fail('非法私钥应抛出 RuntimeException');
+        } catch (RuntimeException $e) {
             $this->assertNotEmpty($e->getMessage());
         }
 
-        try {
-            Sign::setKeys('bad-public-key', '');
-            $this->fail('非法公钥应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertNotEmpty($e->getMessage());
-        }
+        // 非法公钥验签返回 false
+        $this->assertFalse(Sign::verify('hello', 'invalid-sig', 'bad-public-key'));
 
-        $this->expectException(InvalidArgumentException::class);
         Sign::setKeys('', 'bad-secret-key');
+        $this->expectException(RuntimeException::class);
+        Sign::sign('hello');
     }
 }

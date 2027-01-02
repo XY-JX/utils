@@ -8,7 +8,6 @@ declare(strict_types=1);
 
 namespace xy_jx\Utils\Tests;
 
-use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 use xy_jx\Utils\Crypto;
 use xy_jx\Utils\Encryption;
@@ -18,11 +17,11 @@ use xy_jx\Utils\Encryption;
  */
 class EncryptionTest extends TestCase
 {
-    /** 初始化密钥与独立算法状态 */
+    /** 测试独立密钥与默认空 IV/Tag 配置 */
     protected function setUp(): void
     {
         $this->resetState();
-        Encryption::setKey('global-encryption-key-32-bytes-ok!');
+        Encryption::setKey(str_pad('global-encryption-key', 32, '!'));
     }
 
     /** 清理静态状态 */
@@ -38,64 +37,71 @@ class EncryptionTest extends TestCase
         Encryption::reset();
     }
 
-    /** 测试全局密钥下的对称加解密、版本前缀与自动类型还原 */
+    /** 测试全局密钥与 setIv() 下的对称加解密及自动类型还原 */
     public function testGlobalEncryptDecrypt(): void
     {
-        $this->assertSame('global-encryption-key-32-bytes-ok!', Encryption::getKey());
+        $this->assertSame(str_pad('global-encryption-key', 32, '!'), Encryption::getKey());
         $this->assertSame('aes-256-gcm', Encryption::getCipher());
+        $this->assertSame('', Encryption::getIv());
+        $this->assertSame('', Encryption::getTag());
 
-        $ctStr = Encryption::encrypt('对称加密测试字符串');
-        $this->assertStringStartsWith('v1.', $ctStr);
-        $this->assertSame('对称加密测试字符串', Encryption::decrypt($ctStr));
+        $iv = random_bytes(12);
+        Encryption::setIv($iv);
+
+        $tagStr = '';
+        $ctStr = Encryption::encrypt('对称加密测试字符串', '', '', $tagStr);
+        $this->assertSame('对称加密测试字符串', Encryption::decrypt($ctStr, '', '', $tagStr));
 
         $payload = ['uid' => 1001, 'roles' => ['admin', 'ops'], 'nested' => ['ok' => true]];
-        $ctArr = Encryption::encrypt($payload);
-        $this->assertSame($payload, Encryption::decrypt($ctArr));
+        $tagArr = '';
+        $ctArr = Encryption::encrypt($payload, '', '', $tagArr);
+        $this->assertSame($payload, Encryption::decrypt($ctArr, '', '', $tagArr));
     }
 
-    /** 测试局部密钥覆盖与多版本算法平滑升级（多租户隔离） */
-    public function testInlineKeyAndCipherUpgrade(): void
+    /** 测试外部 IV / Tag 传入、setIv/setTag 及与 Crypto 完全隔离 */
+    public function testIvTagSupportAndConfigIsolation(): void
     {
-        $keyA = 'tenant-a-secret-key-1234567890';
-        $keyB = 'tenant-b-secret-key-1234567890';
+        $keyA = 'tenant-a-secret-key-32-bytes-ok!';
+        $keyB = 'tenant-b-secret-key-32-bytes-ok!';
 
-        $ctA = Encryption::encrypt(['tenant' => 'A', 'text' => '中文内容'], $keyA);
-        $this->assertStringStartsWith('v1.', $ctA);
-        $this->assertSame(['tenant' => 'A', 'text' => '中文内容'], Encryption::decrypt($ctA, $keyA));
-        $this->assertFalse(Encryption::decrypt($ctA, $keyB));
-        $this->assertFalse(Encryption::decrypt($ctA . 'A', $keyA));
+        // 外部传入 $iv 与 $tag 加解密
+        $iv = random_bytes(12);
+        $tag = '';
+        $rawCt = Encryption::encrypt(['tenant' => 'A', 'text' => '中文内容'], $keyA, $iv, $tag);
+        $this->assertSame(16, strlen($tag));
+        $this->assertSame(['tenant' => 'A', 'text' => '中文内容'], Encryption::decrypt($rawCt, $keyA, $iv, $tag));
+        $this->assertFalse(Encryption::decrypt($rawCt, $keyB, $iv, $tag));
+        $this->assertFalse(Encryption::decrypt($rawCt . 'A', $keyA, $iv, $tag));
 
-        // 升级 Encryption 算法为 v2. (CBC) 与 v3. (GCM)，既解密旧密文又不影响 Crypto 基类算法
-        Encryption::setCipher('aes-256-cbc', 'v2.');
-        $ctV2 = Encryption::encrypt(['tenant' => 'A', 'ver' => 2], $keyA);
-        $this->assertStringStartsWith('v2.', $ctV2);
-        $this->assertSame(['tenant' => 'A', 'ver' => 2], Encryption::decrypt($ctV2, $keyA));
-        $this->assertSame(['tenant' => 'A', 'text' => '中文内容'], Encryption::decrypt($ctA, $keyA));
-        $this->assertSame('aes-256-gcm', Crypto::getCipher());
+        // 设置 Encryption 的 IV / Tag 不影响 Crypto
+        Encryption::setIv($iv);
+        Encryption::setTag($tag);
+        $this->assertSame(['tenant' => 'A', 'text' => '中文内容'], Encryption::decrypt($rawCt, $keyA));
+        $this->assertSame($iv, Encryption::getIv());
+        $this->assertSame($tag, Encryption::getTag());
+        $this->assertSame('', Crypto::getIv());
+        $this->assertSame('', Crypto::getTag());
 
-        Encryption::setCipher('aes-128-gcm', 'v3.');
-        $ctV3 = Encryption::encrypt(['tenant' => 'A', 'ver' => 3], $keyA);
-        $this->assertStringStartsWith('v3.', $ctV3);
-        $this->assertSame(['tenant' => 'A', 'ver' => 3], Encryption::decrypt($ctV3, $keyA));
-        $this->assertSame(['tenant' => 'A', 'ver' => 2], Encryption::decrypt($ctV2, $keyA));
-        $this->assertSame(['tenant' => 'A', 'text' => '中文内容'], Encryption::decrypt($ctA, $keyA));
+        // Encryption::reset() 清空自身配置且不影响 Crypto
+        Crypto::setKey('master-crypto-key-32-bytes-long!');
+        Crypto::setCipher('aes-128-cbc');
+        Encryption::setCipher('aes-256-cbc');
+        Encryption::reset();
+        $this->assertSame('', Encryption::getKey());
+        $this->assertSame('aes-256-gcm', Encryption::getCipher());
+        $this->assertSame('', Encryption::getIv());
+        $this->assertSame('', Encryption::getTag());
+        $this->assertSame('master-crypto-key-32-bytes-long!', Crypto::getKey());
+        $this->assertSame('aes-128-cbc', Crypto::getCipher());
     }
 
-    /** 测试解密非法密文返回 false，非法密钥/算法抛出异常 */
-    public function testInvalidInputsAndErrors(): void
+    /** 测试解密非法密文返回 false */
+    public function testInvalidInputs(): void
     {
-        $this->assertFalse(Encryption::decrypt(''));
-        $this->assertFalse(Encryption::decrypt('not-valid-ciphertext!!!'));
-        $this->assertFalse(Encryption::decrypt('v1.' . url_safe_encode('short')));
-
-        try {
-            Encryption::encrypt('abc', 'short');
-            $this->fail('过短密钥应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertNotEmpty($e->getMessage());
-        }
-
-        $this->expectException(InvalidArgumentException::class);
-        Encryption::setCipher('invalid-cipher-name');
+        $iv = random_bytes(12);
+        $tag = random_bytes(16);
+        $this->assertFalse(Encryption::decrypt('', '', $iv, $tag));
+        $this->assertFalse(Encryption::decrypt('not-valid-ciphertext!!!', '', $iv, $tag));
+        $this->assertFalse(Encryption::decrypt(url_safe_encode('short'), '', $iv, $tag));
     }
 }

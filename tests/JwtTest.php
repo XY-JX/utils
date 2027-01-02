@@ -8,9 +8,7 @@ declare(strict_types=1);
 
 namespace xy_jx\Utils\Tests;
 
-use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 use xy_jx\Utils\Crypto;
 use xy_jx\Utils\Jwt;
 
@@ -22,8 +20,10 @@ class JwtTest extends TestCase
     /** 初始化独立 JWT 密钥 */
     protected function setUp(): void
     {
+        unset($_ENV['APP_KEY'], $_SERVER['APP_KEY']);
+        putenv('APP_KEY');
         $this->resetKeys();
-        Jwt::setKey('global-jwt-secret-key-1234567890');
+        Jwt::setKey('global-jwt-secret-key-32-bytes!!');
     }
 
     /** 清理静态密钥 */
@@ -44,21 +44,22 @@ class JwtTest extends TestCase
     {
         $this->assertFalse(method_exists(Jwt::class, 'set'));
         $this->assertFalse(method_exists(Jwt::class, 'get'));
-        $this->assertTrue(Jwt::isConfigured());
-        $this->assertSame('global-jwt-secret-key-1234567890', Jwt::getKey());
+        $this->assertSame('global-jwt-secret-key-32-bytes!!', Jwt::getKey());
 
-        // Jwt::setKey / setCipher / reset 与 Crypto 相互独立
-        Crypto::setKey('other-global-crypto-key-16b');
-        Crypto::setCipher('aes-256-cbc', 'v2.');
-        Jwt::setCipher('aes-128-gcm', 'j1.');
-        $this->assertSame('global-jwt-secret-key-1234567890', Jwt::getKey());
-        $this->assertSame('other-global-crypto-key-16b', Crypto::getKey());
-        $this->assertSame('aes-256-cbc', Crypto::getCipher());
-        $this->assertSame('aes-128-gcm', Jwt::getCipher());
+        // Jwt::setKey / reset 与 Crypto 的密钥及 IV/Tag 配置完全独立
+        $cryptoIv = random_bytes(12);
+        $cryptoTag = random_bytes(16);
+        Crypto::setKey('other-global-crypto-key-32bytes!');
+        Crypto::setIv($cryptoIv);
+        Crypto::setTag($cryptoTag);
+        $this->assertSame('global-jwt-secret-key-32-bytes!!', Jwt::getKey());
+        $this->assertSame('other-global-crypto-key-32bytes!', Crypto::getKey());
         Jwt::reset();
-        $this->assertSame('aes-256-cbc', Crypto::getCipher());
-        $this->assertSame('v2.', substr(Crypto::encrypt('ok'), 0, 3));
-        Jwt::setKey('global-jwt-secret-key-1234567890');
+        $this->assertSame('other-global-crypto-key-32bytes!', Crypto::getKey());
+        $this->assertSame($cryptoIv, Crypto::getIv());
+        $this->assertSame($cryptoTag, Crypto::getTag());
+        $this->assertSame('', Jwt::getKey());
+        Jwt::setKey('global-jwt-secret-key-32-bytes!!');
 
         $user = ['id' => 88, 'name' => 'Alice'];
         $auth = ['role' => 'admin', 'perms' => ['read', 'write']];
@@ -71,23 +72,13 @@ class JwtTest extends TestCase
         $token = $res['token'];
         $this->assertTrue(Jwt::verify($token));
 
-        // 新式无 by-ref 入口 Jwt::parse()
+        // 校验并解析令牌载荷 Jwt::parse()
         $parsed = Jwt::parse($token);
         $this->assertSame($user, $parsed['user']);
         $this->assertSame($res['uuid'], $parsed['uuid']);
         $this->assertSame($auth, $parsed['auth']);
         $this->assertSame($res['iat'], $parsed['iat']);
         $this->assertSame($res['exp'], $parsed['exp']);
-
-        // 原 getUser() 引用输出保持兼容
-        $uuid = null;
-        $outAuth = null;
-        $iat = null;
-        $gotUser = Jwt::getUser($token, $uuid, $outAuth, $iat);
-        $this->assertSame($user, $gotUser);
-        $this->assertSame($res['uuid'], $uuid);
-        $this->assertSame($auth, $outAuth);
-        $this->assertSame($res['iat'], $iat);
 
         $raw = Jwt::getTokenData($token);
         $this->assertSame('xy-jx', $raw['iss']);
@@ -99,7 +90,7 @@ class JwtTest extends TestCase
     {
         $expired = Jwt::getToken(['id' => 1], [], -10)['token'];
         $this->assertFalse(Jwt::verify($expired));
-        $this->assertSame([], Jwt::getUser($expired));
+        $this->assertSame([], Jwt::parse($expired));
         $this->assertSame(['id' => 1], Jwt::getTokenData($expired)['user']);
 
         $valid = Jwt::getToken(['id' => 2])['token'];
@@ -110,28 +101,25 @@ class JwtTest extends TestCase
         $this->assertSame([], Jwt::getTokenData('   '));
     }
 
-    /** 测试密钥回退至 Crypto::setKey 与直接传入密钥字符串或配置数组 */
-    public function testFallbackAndInlineConfigIsolation(): void
+    /** 测试直接传入 32 字节密钥字符串或配置数组（多租户隔离，无跨类密钥回退） */
+    public function testInlineConfigIsolation(): void
     {
-        // 清空 Jwt 自身密钥，验证自动回退到全局 Crypto::setKey
+        // 即使设置了 Crypto::setKey，Jwt 未单独配置时也不隐式跨类回退
+        Crypto::setKey('crypto-only-global-key-32bytes!!');
         Jwt::setKey('');
-        Crypto::setKey('fallback-global-crypto-key-16b');
-        $fbRes = Jwt::getToken(['uid' => 100]);
-        $this->assertTrue(Jwt::verify($fbRes['token']));
-        $this->assertSame(['uid' => 100], Jwt::getUser($fbRes['token']));
-
-        // 直接传字符串密钥（多租户隔离）
-        $keyOnly = 'simple-inline-jwt-key-1234567890';
-        $resSimple = Jwt::getToken(['uid' => 9], [], 60, $keyOnly);
-        $this->assertTrue(Jwt::verify($resSimple['token'], $keyOnly));
+        $jwtKey = random_bytes(32);
+        $resSimple = Jwt::getToken(['uid' => 9], [], 60, $jwtKey);
+        $this->assertTrue(Jwt::verify($resSimple['token'], $jwtKey));
+        Jwt::setKey(random_bytes(32));
         $this->assertFalse(Jwt::verify($resSimple['token']));
-        $this->assertSame(['uid' => 9], Jwt::getUser($resSimple['token'], $u, $a, $i, $keyOnly));
-        $this->assertSame($resSimple['uuid'], $u);
+        $parsedSimple = Jwt::parse($resSimple['token'], $jwtKey);
+        $this->assertSame(['uid' => 9], $parsedSimple['user']);
+        $this->assertSame($resSimple['uuid'], $parsedSimple['uuid']);
 
         // 传配置数组（自定义 iss / aud / type / expires）
-        $cfg1 = ['key' => 'tenant-1-jwt-secret-1234567890', 'iss' => 't1', 'aud' => 'app1', 'type' => 'Custom', 'expires' => 7200];
-        $cfg2 = ['key' => 'tenant-2-jwt-secret-1234567890', 'iss' => 't2', 'aud' => 'app2'];
-        $cfgWrongIss = ['key' => 'tenant-1-jwt-secret-1234567890', 'iss' => 'other', 'aud' => 'app1'];
+        $cfg1 = ['key' => 'tenant-1-jwt-secret-key-32bytes!', 'iss' => 't1', 'aud' => 'app1', 'type' => 'Custom', 'expires' => 7200];
+        $cfg2 = ['key' => 'tenant-2-jwt-secret-key-32bytes!', 'iss' => 't2', 'aud' => 'app2'];
+        $cfgWrongIss = ['key' => 'tenant-1-jwt-secret-key-32bytes!', 'iss' => 'other', 'aud' => 'app1'];
 
         $res1 = Jwt::getToken(['tenant' => 1], ['scope' => 'all'], 0, $cfg1);
         $res2 = Jwt::getToken(['tenant' => 2], [], 0, $cfg2);
@@ -144,51 +132,16 @@ class JwtTest extends TestCase
         $this->assertSame(7200, $res1['exp'] - $res1['iat']);
     }
 
-    /** 测试非法短密钥抛出 InvalidArgumentException、未配置密钥抛出 RuntimeException */
-    public function testInvalidAndMissingKeyThrows(): void
+    /** 测试未配置密钥时不隐式读 APP_KEY，非法空令牌返回 false/[] */
+    public function testMissingKeyAndEmptyToken(): void
     {
-        $validToken = Jwt::getToken(['id' => 1], [], 60)['token'];
-
-        try {
-            Jwt::setKey('short');
-            $this->fail('过短密钥应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertNotEmpty($e->getMessage());
-        }
-
-        try {
-            Jwt::getToken(['id' => 1], [], 60, 'short');
-            $this->fail('调用时传入过短密钥应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertNotEmpty($e->getMessage());
-        }
-
-        try {
-            Jwt::verify($validToken, 'short');
-            $this->fail('verify 传入过短密钥应抛出 InvalidArgumentException');
-        } catch (InvalidArgumentException $e) {
-            $this->assertNotEmpty($e->getMessage());
-        }
-
         $this->resetKeys();
+        $_ENV['APP_KEY'] = str_repeat('E', 32);
         $this->assertFalse(Jwt::verify(''));
         $this->assertSame([], Jwt::parse(''));
+        unset($_ENV['APP_KEY']);
 
-        try {
-            Jwt::verify($validToken);
-            $this->fail('未配置密钥调用 verify 应抛出 RuntimeException');
-        } catch (RuntimeException $e) {
-            $this->assertStringContainsString(Jwt::class, $e->getMessage());
-        }
-
-        try {
-            Jwt::parse($validToken);
-            $this->fail('未配置密钥调用 parse 应抛出 RuntimeException');
-        } catch (RuntimeException $e) {
-            $this->assertStringContainsString(Jwt::class, $e->getMessage());
-        }
-
-        $this->expectException(RuntimeException::class);
+        $this->expectException(\SodiumException::class);
         Jwt::getToken(['id' => 1]);
     }
 }

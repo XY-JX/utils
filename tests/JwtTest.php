@@ -83,6 +83,21 @@ class JwtTest extends TestCase
         $raw = Jwt::getTokenData($token);
         $this->assertSame('xy-jx', $raw['iss']);
         $this->assertSame($user, $raw['user']);
+
+        // 兼容调用方已自行去除 Bearer 的纯 token（含首尾空白/引号）及未去除 Bearer 的各类格式
+        $this->assertTrue(Jwt::verify('  ' . $token . '  '));
+        $this->assertSame($user, Jwt::parse('"' . $token . '"')['user']);
+        $this->assertTrue(Jwt::verify('Bearer ' . $token));
+        $this->assertTrue(Jwt::verify("  bearer\t" . $token . "  "));
+        $this->assertTrue(Jwt::verify('Bearer: ' . $token));
+        $this->assertTrue(Jwt::verify('"Bearer ' . $token . '"'));
+        $this->assertTrue(Jwt::verify(', Bearer ' . $token));
+        $this->assertTrue(Jwt::verify('Bearer ' . $token . ', Bearer ' . $token));
+        $this->assertSame($user, Jwt::parse('BEARER ' . $token)['user']);
+        $this->assertSame('xy-jx', Jwt::getTokenData('Bearer ' . $token)['iss']);
+        $this->assertFalse(Jwt::verify('Bearer' . $token));
+        $this->assertFalse(Jwt::verify('Bearer '));
+        $this->assertSame([], Jwt::parse('Bearer '));
     }
 
     /** 测试过期令牌与篡改令牌拦截 */

@@ -56,9 +56,9 @@ class Jwt extends Crypto
     }
 
     /**
-     * 验证令牌是否有效（校验签名、有效期、iss 与 aud）
+     * 验证令牌是否有效（校验签名、有效期、iss 与 aud，自动去除 Bearer 等认证前缀）
      *
-     * @param string $token 加密令牌
+     * @param string $token 加密令牌或 Authorization 头值
      * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
      * @return bool 有效返回 true，否则返回 false
      */
@@ -68,9 +68,9 @@ class Jwt extends Crypto
     }
 
     /**
-     * 校验并解析令牌载荷（无效返回空数组）
+     * 校验并解析令牌载荷（无效返回空数组，自动去除 Bearer 等认证前缀）
      *
-     * @param string $token 加密令牌
+     * @param string $token 加密令牌或 Authorization 头值
      * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
      * @return array<string, mixed> ['user', 'uuid', 'auth', 'iat', 'exp']
      */
@@ -87,15 +87,18 @@ class Jwt extends Crypto
     }
 
     /**
-     * 解析令牌原始载荷（不校验过期时间）
+     * 解析令牌原始载荷（不校验过期时间，自动去除 Bearer 前缀）
      *
-     * @param string $token 加密令牌
+     * @param string $token 加密令牌或 Authorization 头值
      * @param string|array<string, mixed>|null $config 可选密钥字符串或配置数组
      * @return array<string, mixed> 原始载荷数组；无效返回空数组
      */
     public static function getTokenData(string $token, $config = null): array
     {
-        $data = self::open($token, self::parseConfig($config)['key']);
+        $cfg = self::parseConfig($config);
+        $token = trim(explode(',', ltrim($token, " \t\n\r\0\x0B,\"'"), 2)[0], " \t\n\r\0\x0B\"'");
+        $token = trim((string)preg_replace('/^Bearer(?:[\s:]+|%20+)/i', '', $token), " \t\n\r\0\x0B\"'");
+        $data = self::open($token, $cfg['key']);
         return is_array($data) ? $data : [];
     }
 

@@ -101,7 +101,7 @@ $plain = Crypto::open($token);
 
 ### 2. 加密令牌（Jwt）与微信小程序解密
 
-`Jwt` 继承 `Crypto` 复用基类 Sodium AEAD（`XChaCha20-Poly1305-IETF`，不使用 `iv`/`tag`），签发加密不透明令牌（非 RFC 7519 明文 JWS），无 `set()`/`get()` 字符串魔法方法。
+`Jwt` 继承 `Crypto` 复用基类 Sodium AEAD（`XChaCha20-Poly1305-IETF`，不使用 `iv`/`tag`），签发加密不透明令牌（非 RFC 7519 明文 JWS），无 `set()`/`get()` 字符串魔法方法；`verify()` / `parse()` / `getTokenData()` 自动去除 `Bearer ` 前缀及首尾空白/引号/代理折叠逗号。
 
 ```php
 use xy_jx\Utils\Jwt;
